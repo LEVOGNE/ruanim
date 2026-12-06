@@ -4,6 +4,8 @@ Animation, smooth-scroll and gesture core in pure, safe Rust. No dependencies, n
 
 RuAnim does the maths of motion and leaves drawing to the host. The host sends commands and timestamps in, the core answers with numbers and events. The same core runs natively, as WebAssembly in the browser, and behind an MCP server for AI agents.
 
+<p align="center"><img src="https://raw.githubusercontent.com/LEVOGNE/ruanim/main/assets/ruanim-demo.gif" alt="Six dots move along their tracks and back, one per easing curve (linear, outQuad, inOutCubic, outBack, outElastic, outBounce); every position is computed by the RuAnim core running as WebAssembly" width="800"></p>
+
 ## Features
 
 - **Smooth scroll**: wheel and touch input, nested scroll areas, anchors, snapping, scroll-linked watches and reduced motion.
