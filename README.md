@@ -153,6 +153,8 @@ cargo install ruanim-mcp
 
 From a checkout of this repository, `"command": "cargo", "args": ["run", "-q", "-p", "ruanim-mcp"]` works without installing.
 
+RuAnim is also listed in the [Glama MCP directory](https://glama.ai/mcp/servers/LEVOGNE/ruanim). There you can browse its tools, check its quality score and try it with the [MCP Inspector](https://glama.ai/mcp/inspector) before installing it.
+
 ## Browser (WebAssembly)
 
 The crate `ruanim-web` builds the core as a WebAssembly module with plain exports, without bindgen or generated glue. It is the only place with `unsafe`, limited to pointers and memory.
