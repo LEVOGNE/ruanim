@@ -1,0 +1,21 @@
+[package]
+name = "ruanim"
+version = "0.1.0"
+edition = "2024"
+description = "Dependency-free animation, smooth-scroll and gesture core in safe Rust: commands and timestamps in, numbers and events out."
+license = "MIT OR Apache-2.0"
+keywords = ["animation", "tween", "scroll", "gesture", "spring"]
+categories = ["gui", "graphics", "wasm", "web-programming"]
+readme = "README.md"
+repository = "https://github.com/levogne/ruanim"
+documentation = "https://docs.rs/ruanim"
+rust-version = "1.88"
+include = ["src/**/*.rs", "examples/*.rs", "tests/referenz.txt", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]
+
+[workspace]
+members = [".", "ruanim-mcp", "ruanim-web"]
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]

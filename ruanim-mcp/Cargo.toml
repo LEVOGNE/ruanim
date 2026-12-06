@@ -1,0 +1,16 @@
+[package]
+name = "ruanim-mcp"
+version = "0.1.0"
+edition = "2024"
+description = "MCP server over stdio that lets AI agents drive the RuAnim animation core with JSON commands."
+license = "MIT OR Apache-2.0"
+keywords = ["mcp", "animation", "ai", "json-rpc", "scroll"]
+categories = ["command-line-utilities", "development-tools"]
+readme = "../README.md"
+repository = "https://github.com/levogne/ruanim"
+documentation = "https://docs.rs/ruanim-mcp"
+rust-version = "1.88"
+include = ["src/**/*.rs", "LICENSE-MIT", "LICENSE-APACHE"]
+
+[dependencies]
+ruanim = { path = "..", version = "0.1.0" }

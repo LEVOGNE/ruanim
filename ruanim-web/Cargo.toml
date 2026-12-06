@@ -1,0 +1,19 @@
+[package]
+name = "ruanim-web"
+version = "0.1.0"
+edition = "2024"
+description = "WebAssembly exports for the RuAnim animation core, without bindgen or outside code."
+license = "MIT OR Apache-2.0"
+keywords = ["wasm", "animation", "scroll", "webassembly", "gesture"]
+categories = ["wasm", "web-programming", "gui"]
+readme = "../README.md"
+repository = "https://github.com/levogne/ruanim"
+documentation = "https://docs.rs/ruanim-web"
+rust-version = "1.88"
+include = ["src/**/*.rs", "LICENSE-MIT", "LICENSE-APACHE"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ruanim = { path = "..", version = "0.1.0" }
