@@ -59,6 +59,22 @@ class Inputs:
         return target
 
 
+class SafetyGuard:
+    MARK = "#![forbid(unsafe_code)]"
+    FILES = ("src/lib.rs", "ruanim-mcp/src/main.rs")
+
+    def __init__(self, root: Path):
+        self.root = root
+
+    def broken(self):
+        missing = []
+        for name in self.FILES:
+            path = self.root / name
+            if not path.is_file() or self.MARK not in path.read_text(errors="replace"):
+                missing.append(name)
+        return missing
+
+
 class Tools:
     def __init__(self):
         self.versions = {
@@ -150,13 +166,15 @@ class Check:
     frozen: bool = False
     heavy: bool = False
     repeats: bool = False
+    on_change: bool = True
+    guarded: bool = False
 
     def due(self, entry, digest, tool_key, now):
         if entry is None:
             return "nie gelaufen"
         if entry.get("result") != "ok":
             return "letzter Lauf nicht grün"
-        if entry.get("digest") != digest:
+        if self.on_change and entry.get("digest") != digest:
             return "Eingaben geändert"
         if entry.get("tools") != tool_key:
             return "Werkzeuge geändert"
@@ -190,6 +208,17 @@ class Catalog:
             max_age_days=7,
             frozen=True,
             heavy=True,
+            on_change=False,
+            guarded=True,
+        )
+        self.miri_web = Check(
+            "miri-web",
+            ["cargo", "+nightly", "miri", "test", "-p", "ruanim-web"],
+            tools=("nightly", "miri"),
+            environment={"MIRIFLAGS": self.MIRI_FLAGS},
+            max_age_days=7,
+            frozen=True,
+            heavy=True,
         )
         self.fuzz = FuzzCheck(
             "fuzz",
@@ -213,9 +242,9 @@ class Catalog:
         if name == "quick":
             return quick, False
         if name == "nightly":
-            return quick + [self.miri, self.fuzz], False
+            return quick + [self.miri_web, self.miri, self.fuzz], False
         if name == "full":
-            return quick + [self.miri, self.fuzz, self.measure], True
+            return quick + [self.miri_web, self.miri, self.fuzz, self.measure], True
         raise SystemExit(f"Unbekanntes Profil {name}: quick, nightly oder full")
 
 
@@ -225,6 +254,7 @@ class Runner:
         self.paths.prepare()
         self.inputs = Inputs(root)
         self.tools = Tools()
+        self.guard = SafetyGuard(root)
         self.status = Status(self.paths.status)
         self.outcomes = []
 
@@ -246,6 +276,9 @@ class Runner:
         entry = self.status.entry(check.name)
         now = time.time()
         reason = "full erzwingt" if force else check.due(entry, digest, tool_key, now)
+        breaches = self.guard.broken() if check.guarded else []
+        if breaches and not reason:
+            reason = "Wächter: unsafe nicht mehr verboten in " + ", ".join(breaches)
         if not reason:
             return Outcome(check.name, "übernommen", f"gleiche Eingaben {digest}, Erfolg {entry.get('success_iso')}")
         workdir = self.inputs.freeze(self.paths.stands / digest) if check.frozen else self.inputs.root
