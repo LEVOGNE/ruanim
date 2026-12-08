@@ -1,0 +1,120 @@
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import pruefung
+
+
+class SizeCheckTests(unittest.TestCase):
+    REPO = Path(__file__).resolve().parent.parent
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.root = Path(self.folder.name)
+        self.check = pruefung.Catalog().wasm_size
+        self.sysroot = self.root / "sysroot"
+        (self.sysroot / "lib" / "rustlib" / pruefung.SizeCheck.TARGET).mkdir(parents=True)
+        self.readme(1000)
+        self.environment = mock.patch.dict(os.environ, {}, clear=False)
+        self.environment.start()
+        os.environ.pop("CARGO_TARGET_DIR", None)
+
+    def tearDown(self):
+        self.environment.stop()
+        self.folder.cleanup()
+
+    def readme(self, size):
+        text = f"Module size: 9,999 bytes (10.0 KB) with `--release`, {size:,} bytes (1.0 KB) with `--profile wasm`.\n"
+        (self.root / "README.md").write_text(text)
+
+    def artifact(self, size):
+        path = self.root / "target" / pruefung.SizeCheck.ARTIFACT
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\0" * size)
+
+    def sysroot_is(self, path):
+        return mock.patch.object(pruefung.Tools, "ask", return_value=str(path))
+
+    def test_only_full_builds_the_wasm_module(self):
+        catalog = pruefung.Catalog()
+        self.assertIn(catalog.wasm_size, catalog.profile("full")[0])
+        self.assertNotIn(catalog.wasm_size, catalog.profile("quick")[0])
+        self.assertNotIn(catalog.wasm_size, catalog.profile("nightly")[0])
+        self.assertEqual(
+            self.check.command,
+            ["cargo", "build", "--profile", "wasm", "-p", "ruanim-web", "--target", "wasm32-unknown-unknown"],
+        )
+
+    def test_the_readme_of_the_project_names_the_after_size(self):
+        self.assertIsNotNone(self.check.recorded(self.REPO))
+
+    def test_reads_the_wasm_size_not_the_release_size(self):
+        self.assertEqual(self.check.recorded(self.root), 1000)
+
+    def test_a_module_within_five_percent_passes(self):
+        self.artifact(1050)
+        self.assertEqual(self.check.inspect(self.root), "")
+
+    def test_a_module_over_five_percent_fails(self):
+        self.artifact(1051)
+        self.assertIn("über Grenze 1050", self.check.inspect(self.root))
+
+    def test_a_missing_module_fails(self):
+        self.assertIn("WASM-Datei fehlt", self.check.inspect(self.root))
+
+    def test_a_readme_without_size_fails(self):
+        (self.root / "README.md").write_text("no size here\n")
+        self.artifact(10)
+        self.assertIn("README nennt keine Größe", self.check.inspect(self.root))
+        with self.sysroot_is(self.sysroot):
+            self.assertIn("README nennt keine Größe", self.check.blocker(self.root))
+
+    def test_the_cargo_target_dir_is_honoured(self):
+        os.environ["CARGO_TARGET_DIR"] = str(self.root / "elsewhere")
+        self.assertEqual(self.check.artifact(self.root), self.root / "elsewhere" / pruefung.SizeCheck.ARTIFACT)
+
+    def test_an_installed_target_does_not_block(self):
+        with self.sysroot_is(self.sysroot):
+            self.assertEqual(self.check.blocker(self.root), "")
+
+    def test_a_missing_target_blocks(self):
+        with self.sysroot_is(self.root / "bare"):
+            self.assertIn("wasm32-unknown-unknown fehlt", self.check.blocker(self.root))
+
+    def test_a_missing_target_is_red_not_skipped(self):
+        with mock.patch.object(pruefung.Tools, "ask", return_value="rustc 1.0"):
+            runner = pruefung.Runner(self.root)
+        with self.sysroot_is(self.root / "bare"), mock.patch.object(pruefung.subprocess, "run") as run:
+            outcome = runner.one(self.check, True)
+        run.assert_not_called()
+        self.assertEqual(outcome.verdict, "rot")
+        self.assertIn("wasm32-unknown-unknown fehlt", outcome.reason)
+        self.assertEqual(runner.status.entry("wasm-groesse")["result"], "rot")
+
+    def test_a_large_module_after_a_good_build_is_red(self):
+        self.artifact(2000)
+        with mock.patch.object(pruefung.Tools, "ask", return_value="rustc 1.0"):
+            runner = pruefung.Runner(self.root)
+        built = mock.Mock(returncode=0)
+        with self.sysroot_is(self.sysroot), mock.patch.object(pruefung.subprocess, "run", return_value=built):
+            outcome = runner.one(self.check, True)
+        self.assertEqual(outcome.verdict, "rot")
+        self.assertIn("über Grenze", outcome.reason)
+
+    def test_a_fitting_module_after_a_good_build_is_green(self):
+        self.artifact(900)
+        with mock.patch.object(pruefung.Tools, "ask", return_value="rustc 1.0"):
+            runner = pruefung.Runner(self.root)
+        built = mock.Mock(returncode=0)
+        with self.sysroot_is(self.sysroot), mock.patch.object(pruefung.subprocess, "run", return_value=built):
+            outcome = runner.one(self.check, True)
+        self.assertEqual(outcome.verdict, "grün")
+
+
+if __name__ == "__main__":
+    unittest.main()
