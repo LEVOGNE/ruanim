@@ -10128,6 +10128,39 @@ mod order_tests {
         ];
         const FORMULA_RATCHET: [usize; 6] = [usize::MAX, 0, 0, 0, 0, 0];
         const LOOSE: [&'static str; 4] = ["fn ", "const ", "static ", "type "];
+        const WASM_PROFILE: [&'static str; 5] = [
+            "inherits = \"release\"",
+            "opt-level = \"z\"",
+            "lto = true",
+            "codegen-units = 1",
+            "panic = \"abort\"",
+        ];
+
+        fn wasm_profile_misses(manifest: &str) -> Vec<&'static str> {
+            let lines: Vec<&str> = manifest.lines().map(str::trim).collect();
+            let section: Vec<&str> = lines
+                .iter()
+                .position(|line| *line == "[profile.wasm]")
+                .map_or(&[][..], |start| &lines[start + 1..])
+                .iter()
+                .take_while(|line| !line.starts_with('['))
+                .copied()
+                .collect();
+            Order::WASM_PROFILE
+                .into_iter()
+                .filter(|setting| !section.contains(setting))
+                .collect()
+        }
+
+        fn wasm_builds_use_profile(readme: &str) -> bool {
+            let builds: Vec<&str> = readme
+                .lines()
+                .filter(|line| {
+                    line.contains("cargo build") && line.contains("wasm32-unknown-unknown")
+                })
+                .collect();
+            !builds.is_empty() && builds.iter().all(|line| line.contains("--profile wasm"))
+        }
 
         fn every() -> Vec<(&'static str, String)> {
             let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -10310,34 +10343,21 @@ mod order_tests {
     fn order_wasm_profile_is_small_and_release_stays() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let manifest = std::fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml lesbar");
+        assert_eq!(
+            Order::wasm_profile_misses(&manifest),
+            Vec::<&str>::new(),
+            "fehlt in [profile.wasm]"
+        );
         let lines: Vec<&str> = manifest.lines().map(str::trim).collect();
-        let start = lines
-            .iter()
-            .position(|line| *line == "[profile.wasm]")
-            .expect("[profile.wasm] fehlt");
-        let section: Vec<&str> = lines[start + 1..]
-            .iter()
-            .take_while(|line| !line.starts_with('['))
-            .filter(|line| !line.is_empty())
-            .copied()
-            .collect();
-        for setting in [
-            "inherits = \"release\"",
-            "opt-level = \"z\"",
-            "lto = true",
-            "codegen-units = 1",
-            "panic = \"abort\"",
-        ] {
-            assert!(
-                section.contains(&setting),
-                "{setting} fehlt in [profile.wasm]"
-            );
-        }
         assert!(
             !lines.contains(&"[profile.release]"),
             "release bleibt unverändert für Messtests und Fuzzing"
         );
         let readme = std::fs::read_to_string(root.join("README.md")).expect("README lesbar");
+        assert!(
+            Order::wasm_builds_use_profile(&readme),
+            "der WASM-Bauaufruf im README benutzt --profile wasm"
+        );
         assert!(
             readme.contains(
                 "cargo build --profile wasm -p ruanim-web --target wasm32-unknown-unknown"
@@ -10345,6 +10365,38 @@ mod order_tests {
         );
         assert!(readme.contains("target/wasm32-unknown-unknown/wasm/ruanim_web.wasm"));
         assert!(!readme.contains("about 575 KB"));
+    }
+
+    #[test]
+    fn order_wasm_guard_sees_every_missing_setting() {
+        let good = "[package]\nname = \"x\"\n\n[profile.wasm]\ninherits = \"release\"\nopt-level = \"z\"\nlto = true\ncodegen-units = 1\npanic = \"abort\"\n";
+        assert_eq!(Order::wasm_profile_misses(good), Vec::<&str>::new());
+        assert_eq!(Order::wasm_profile_misses("[package]\n").len(), 5);
+        let loose = good.replace("lto = true", "lto = false");
+        assert_eq!(Order::wasm_profile_misses(&loose), ["lto = true"]);
+        let fast = good.replace("opt-level = \"z\"", "opt-level = 3");
+        assert_eq!(Order::wasm_profile_misses(&fast), ["opt-level = \"z\""]);
+        let alone = good.replace("inherits = \"release\"\n", "");
+        assert_eq!(
+            Order::wasm_profile_misses(&alone),
+            ["inherits = \"release\""]
+        );
+        let elsewhere =
+            good.replace("panic = \"abort\"\n", "") + "\n[profile.dev]\npanic = \"abort\"\n";
+        assert_eq!(
+            Order::wasm_profile_misses(&elsewhere),
+            ["panic = \"abort\""]
+        );
+        let units = good.replace("codegen-units = 1", "codegen-units = 16");
+        assert_eq!(Order::wasm_profile_misses(&units), ["codegen-units = 1"]);
+        let profiled = "```sh\ncargo build --profile wasm -p ruanim-web --target wasm32-unknown-unknown\n```\n";
+        assert!(Order::wasm_builds_use_profile(profiled));
+        let released = profiled.replace("--profile wasm", "--release");
+        assert!(!Order::wasm_builds_use_profile(&released));
+        assert!(!Order::wasm_builds_use_profile("no build here\n"));
+        assert!(!Order::wasm_builds_use_profile(&format!(
+            "{profiled}{released}"
+        )));
     }
 
     #[test]
