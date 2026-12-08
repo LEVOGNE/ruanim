@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -184,6 +185,12 @@ class Check:
             return "neue Eingaben je Lauf"
         return ""
 
+    def blocker(self, root: Path):
+        return ""
+
+    def inspect(self, root: Path):
+        return ""
+
 
 class FuzzCheck(Check):
     SEEDS_PER_RUN = 8
@@ -191,6 +198,45 @@ class FuzzCheck(Check):
     def seeds(self, status: Status):
         first = int(status.data["fuzz_next_seed"])
         return list(range(first, first + self.SEEDS_PER_RUN))
+
+
+class SizeCheck(Check):
+    TARGET = "wasm32-unknown-unknown"
+    ARTIFACT = Path("wasm32-unknown-unknown") / "wasm" / "ruanim_web.wasm"
+    MARGIN = 0.05
+    PATTERN = re.compile(r"([0-9][0-9,]*) bytes \([0-9.]+ KB\) with `--profile wasm`")
+
+    def blocker(self, root: Path):
+        sysroot = Tools.ask(["rustc", "--print", "sysroot"])
+        if sysroot == "fehlt":
+            return "rustc fehlt"
+        if not (Path(sysroot) / "lib" / "rustlib" / self.TARGET).is_dir():
+            return f"Ziel {self.TARGET} fehlt (rustup target add {self.TARGET})"
+        if self.recorded(root) is None:
+            return "README nennt keine Größe mit `--profile wasm`"
+        return ""
+
+    def recorded(self, root: Path):
+        readme = root / "README.md"
+        found = self.PATTERN.findall(readme.read_text(errors="replace")) if readme.is_file() else []
+        return int(found[0].replace(",", "")) if len(found) == 1 else None
+
+    def artifact(self, root: Path):
+        target = Path(os.environ.get("CARGO_TARGET_DIR") or root / "target")
+        return (target if target.is_absolute() else root / target) / self.ARTIFACT
+
+    def inspect(self, root: Path):
+        recorded = self.recorded(root)
+        if recorded is None:
+            return "README nennt keine Größe mit `--profile wasm`"
+        artifact = self.artifact(root)
+        if not artifact.is_file():
+            return f"WASM-Datei fehlt: {artifact}"
+        size = artifact.stat().st_size
+        limit = int(recorded * (1 + self.MARGIN))
+        if size > limit:
+            return f"WASM {size} Bytes über Grenze {limit} (README {recorded} plus 5 %)"
+        return ""
 
 
 class Catalog:
@@ -236,6 +282,11 @@ class Catalog:
             frozen=True,
             heavy=True,
         )
+        self.wasm_size = SizeCheck(
+            "wasm-groesse",
+            ["cargo", "build", "--profile", "wasm", "-p", "ruanim-web", "--target", SizeCheck.TARGET],
+            heavy=True,
+        )
 
     def profile(self, name):
         quick = [self.format, self.clippy, self.tests]
@@ -244,7 +295,7 @@ class Catalog:
         if name == "nightly":
             return quick + [self.miri_web, self.miri, self.fuzz], False
         if name == "full":
-            return quick + [self.miri_web, self.miri, self.fuzz, self.measure], True
+            return quick + [self.miri_web, self.miri, self.fuzz, self.measure, self.wasm_size], True
         raise SystemExit(f"Unbekanntes Profil {name}: quick, nightly oder full")
 
 
@@ -292,7 +343,8 @@ class Runner:
         started = time.time()
         result = "ok"
         with log.open("w") as sink:
-            for seed in seeds or [None]:
+            problem = check.blocker(workdir)
+            for seed in [] if problem else seeds or [None]:
                 if seed is not None:
                     environment["RUANIM_FUZZ_SEED"] = str(seed)
                     sink.write(f"== Seed {seed}\n")
@@ -301,6 +353,12 @@ class Runner:
                 if done.returncode != 0:
                     result = "rot"
                     break
+            if result == "ok" and not problem:
+                problem = check.inspect(workdir)
+            if problem:
+                result = "rot"
+                reason = problem
+                sink.write(f"== {problem}\n")
         seconds = time.time() - started
         record = dict(entry or {})
         record.update({

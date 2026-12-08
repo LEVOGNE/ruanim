@@ -1,6 +1,6 @@
 [package]
 name = "ruanim-mcp"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 description = "MCP server over stdio that lets AI agents drive the RuAnim animation core with JSON commands."
 license = "MIT OR Apache-2.0"
@@ -13,4 +13,4 @@ rust-version = "1.88"
 include = ["src/**/*.rs", "LICENSE-MIT", "LICENSE-APACHE"]
 
 [dependencies]
-ruanim = { path = "..", version = "0.1.3" }
+ruanim = { path = "..", version = "0.1.4" }
