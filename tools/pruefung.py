@@ -1,0 +1,322 @@
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+class Paths:
+    def __init__(self, root: Path):
+        self.root = root
+        self.home = root / "target" / "pruefung"
+        self.status = self.home / "status.json"
+        self.lock = self.home / "lauf.lock"
+        self.logs = self.home / "logs"
+        self.stands = self.home / "stand"
+
+    def prepare(self):
+        self.logs.mkdir(parents=True, exist_ok=True)
+        self.stands.mkdir(parents=True, exist_ok=True)
+
+
+class Inputs:
+    FILES = ("Cargo.toml", "Cargo.lock", "README.md")
+    FOLDERS = ("src", "tests", "ruanim-mcp", "ruanim-web")
+
+    def __init__(self, root: Path):
+        self.root = root
+
+    def listed(self):
+        found = [self.root / name for name in self.FILES if (self.root / name).is_file()]
+        for folder in self.FOLDERS:
+            base = self.root / folder
+            if base.is_dir():
+                found.extend(sorted(path for path in base.rglob("*") if path.is_file()))
+        return found
+
+    def digest(self, tools: str):
+        hasher = hashlib.sha256(tools.encode())
+        for path in self.listed():
+            hasher.update(str(path.relative_to(self.root)).encode())
+            hasher.update(path.read_bytes())
+        return hasher.hexdigest()[:16]
+
+    def freeze(self, target: Path):
+        if target.exists():
+            return target
+        staging = target.with_name(target.name + ".neu")
+        if staging.exists():
+            shutil.rmtree(staging)
+        for path in self.listed():
+            destination = staging / path.relative_to(self.root)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, destination)
+        staging.rename(target)
+        return target
+
+
+class Tools:
+    def __init__(self):
+        self.versions = {
+            "stable": self.ask(["rustc", "--version"]),
+            "nightly": self.ask(["rustc", "+nightly", "--version"]),
+            "miri": self.ask(["cargo", "+nightly", "miri", "--version"]),
+        }
+
+    @staticmethod
+    def ask(command):
+        try:
+            done = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return "fehlt"
+        return done.stdout.strip() if done.returncode == 0 else "fehlt"
+
+    def key(self, *names):
+        return "|".join(self.versions[name] for name in names)
+
+
+class Lock:
+    def __init__(self, path: Path):
+        self.path = path
+        self.held = False
+
+    def __enter__(self):
+        try:
+            handle = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            owner = self.path.read_text().strip() if self.path.exists() else "?"
+            raise SystemExit(f"Ein anderer Lauf hält die Sperre ({owner}): {self.path}")
+        os.write(handle, f"{os.getpid()} {time.strftime('%Y-%m-%d %H:%M:%S')}".encode())
+        os.close(handle)
+        self.held = True
+        return self
+
+    def __exit__(self, *_):
+        if self.held:
+            self.path.unlink(missing_ok=True)
+
+
+class Status:
+    def __init__(self, path: Path):
+        self.path = path
+        self.broken = False
+        self.data = self.load()
+
+    def load(self):
+        if not self.path.exists():
+            return {"checks": {}, "fuzz_next_seed": 1}
+        try:
+            data = json.loads(self.path.read_text())
+            data.setdefault("checks", {})
+            data.setdefault("fuzz_next_seed", 1)
+            return data
+        except (OSError, json.JSONDecodeError):
+            self.broken = True
+            return {"checks": {}, "fuzz_next_seed": 1}
+
+    def entry(self, name):
+        return self.data["checks"].get(name)
+
+    def record(self, name, entry):
+        self.data["checks"][name] = entry
+        self.save()
+
+    def save(self):
+        staging = self.path.with_suffix(".tmp")
+        staging.write_text(json.dumps(self.data, indent=2, ensure_ascii=False))
+        os.replace(staging, self.path)
+
+
+@dataclass
+class Outcome:
+    name: str
+    verdict: str
+    reason: str = ""
+    seconds: float = 0.0
+    log: str = ""
+
+
+@dataclass
+class Check:
+    name: str
+    command: list
+    tools: tuple = ("stable",)
+    environment: dict = field(default_factory=dict)
+    max_age_days: float = 0.0
+    frozen: bool = False
+    heavy: bool = False
+    repeats: bool = False
+
+    def due(self, entry, digest, tool_key, now):
+        if entry is None:
+            return "nie gelaufen"
+        if entry.get("result") != "ok":
+            return "letzter Lauf nicht grün"
+        if entry.get("digest") != digest:
+            return "Eingaben geändert"
+        if entry.get("tools") != tool_key:
+            return "Werkzeuge geändert"
+        if self.max_age_days and now - entry.get("success_at", 0) > self.max_age_days * 86400:
+            return "Höchstalter überschritten"
+        if self.repeats:
+            return "neue Eingaben je Lauf"
+        return ""
+
+
+class FuzzCheck(Check):
+    SEEDS_PER_RUN = 8
+
+    def seeds(self, status: Status):
+        first = int(status.data["fuzz_next_seed"])
+        return list(range(first, first + self.SEEDS_PER_RUN))
+
+
+class Catalog:
+    MIRI_FLAGS = "-Zmiri-deterministic-floats"
+
+    def __init__(self):
+        self.format = Check("format", ["cargo", "fmt", "--check"])
+        self.clippy = Check("clippy", ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"])
+        self.tests = Check("tests", ["cargo", "test"])
+        self.miri = Check(
+            "miri",
+            ["cargo", "+nightly", "miri", "test", "--", "--skip", "order_tests", "--skip", "anime_reference"],
+            tools=("nightly", "miri"),
+            environment={"MIRIFLAGS": self.MIRI_FLAGS},
+            max_age_days=7,
+            frozen=True,
+            heavy=True,
+        )
+        self.fuzz = FuzzCheck(
+            "fuzz",
+            ["cargo", "test", "--release", "fuzz_", "--", "--test-threads=4"],
+            environment={"RUANIM_FUZZ_ROUNDS": "20", "CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS": "true",
+                         "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS": "true"},
+            max_age_days=7,
+            frozen=True,
+            heavy=True,
+            repeats=True,
+        )
+        self.measure = Check(
+            "messung",
+            ["cargo", "test", "--release", "--", "--ignored", "messung", "--test-threads=1"],
+            frozen=True,
+            heavy=True,
+        )
+
+    def profile(self, name):
+        quick = [self.format, self.clippy, self.tests]
+        if name == "quick":
+            return quick, False
+        if name == "nightly":
+            return quick + [self.miri, self.fuzz], False
+        if name == "full":
+            return quick + [self.miri, self.fuzz, self.measure], True
+        raise SystemExit(f"Unbekanntes Profil {name}: quick, nightly oder full")
+
+
+class Runner:
+    def __init__(self, root: Path):
+        self.paths = Paths(root)
+        self.paths.prepare()
+        self.inputs = Inputs(root)
+        self.tools = Tools()
+        self.status = Status(self.paths.status)
+        self.outcomes = []
+
+    def run(self, profile):
+        checks, force = Catalog().profile(profile)
+        with Lock(self.paths.lock):
+            if self.status.broken:
+                force = True
+                self.outcomes.append(Outcome("status", "beschädigt", "breiterer Lauf erzwungen"))
+            for check in checks:
+                self.outcomes.append(self.one(check, force))
+        return self.report()
+
+    def one(self, check, force):
+        tool_key = self.tools.key(*check.tools)
+        if "fehlt" in tool_key:
+            return Outcome(check.name, "übersprungen", f"Werkzeug fehlt: {tool_key}")
+        digest = self.inputs.digest(tool_key)
+        entry = self.status.entry(check.name)
+        now = time.time()
+        reason = "full erzwingt" if force else check.due(entry, digest, tool_key, now)
+        if not reason:
+            return Outcome(check.name, "übernommen", f"gleiche Eingaben {digest}, Erfolg {entry.get('success_iso')}")
+        workdir = self.inputs.freeze(self.paths.stands / digest) if check.frozen else self.inputs.root
+        environment = dict(os.environ, **check.environment)
+        command = list(check.command)
+        seeds = []
+        if isinstance(check, FuzzCheck):
+            seeds = check.seeds(self.status)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        log = self.paths.logs / f"{check.name}-{stamp}.log"
+        started = time.time()
+        result = "ok"
+        with log.open("w") as sink:
+            for seed in seeds or [None]:
+                if seed is not None:
+                    environment["RUANIM_FUZZ_SEED"] = str(seed)
+                    sink.write(f"== Seed {seed}\n")
+                    sink.flush()
+                done = subprocess.run(command, cwd=workdir, env=environment, stdout=sink, stderr=subprocess.STDOUT)
+                if done.returncode != 0:
+                    result = "rot"
+                    break
+        seconds = time.time() - started
+        record = dict(entry or {})
+        record.update({
+            "attempt_at": started,
+            "attempt_iso": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(started)),
+            "digest": digest,
+            "tools": tool_key,
+            "command": " ".join(command),
+            "environment": check.environment,
+            "seconds": round(seconds, 1),
+            "result": result,
+            "log": str(log),
+            "next_due": "bei Änderung der Eingaben" if not check.max_age_days else
+            time.strftime("%Y-%m-%d", time.localtime(started + check.max_age_days * 86400)),
+        })
+        if result == "ok":
+            record["success_at"] = started
+            record["success_iso"] = record["attempt_iso"]
+        if seeds:
+            record["seeds_searched"] = int(record.get("seeds_searched", 0)) + (len(seeds) if result == "ok" else 0)
+            if result == "ok":
+                self.status.data["fuzz_next_seed"] = seeds[-1] + 1
+        self.status.record(check.name, record)
+        verdict = "grün" if result == "ok" else "rot"
+        detail = reason + (f", Seeds {seeds[0]}–{seeds[-1]}" if seeds else "")
+        return Outcome(check.name, verdict, detail, seconds, str(log))
+
+    def report(self):
+        lines = ["Prüfung RuAnim " + time.strftime("%Y-%m-%d %H:%M")]
+        for outcome in self.outcomes:
+            timing = f" {outcome.seconds:.0f} s" if outcome.seconds else ""
+            where = f" → {outcome.log}" if outcome.verdict == "rot" else ""
+            lines.append(f"- {outcome.name}: {outcome.verdict}{timing} ({outcome.reason}){where}")
+            if outcome.verdict == "rot" and outcome.log:
+                failed = [line.strip() for line in Path(outcome.log).read_text(errors="replace").splitlines()
+                          if line.startswith("test ") and line.endswith("FAILED")]
+                lines.extend(f"    {line}" for line in failed[:12])
+        text = "\n".join(lines)
+        print(text)
+        return 1 if any(outcome.verdict == "rot" for outcome in self.outcomes) else 0
+
+
+class Program:
+    @staticmethod
+    def main(arguments):
+        profile = arguments[1] if len(arguments) > 1 else "quick"
+        root = Path(__file__).resolve().parent.parent
+        return Runner(root).run(profile)
+
+
+if __name__ == "__main__":
+    sys.exit(Program.main(sys.argv))

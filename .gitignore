@@ -5,5 +5,5 @@
 /TESTPLAN.md
 /CHANGELOG.md
 /tasks/
-/tools/
 /.claude/
+__pycache__/
