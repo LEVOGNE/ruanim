@@ -10307,6 +10307,48 @@ mod order_tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "Miri sperrt den Dateizugriff")]
+    fn order_wasm_profile_is_small_and_release_stays() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let manifest = std::fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml lesbar");
+        let lines: Vec<&str> = manifest.lines().map(str::trim).collect();
+        let start = lines
+            .iter()
+            .position(|line| *line == "[profile.wasm]")
+            .expect("[profile.wasm] fehlt");
+        let section: Vec<&str> = lines[start + 1..]
+            .iter()
+            .take_while(|line| !line.starts_with('['))
+            .filter(|line| !line.is_empty())
+            .copied()
+            .collect();
+        for setting in [
+            "inherits = \"release\"",
+            "opt-level = \"z\"",
+            "lto = true",
+            "codegen-units = 1",
+            "panic = \"abort\"",
+        ] {
+            assert!(
+                section.contains(&setting),
+                "{setting} fehlt in [profile.wasm]"
+            );
+        }
+        assert!(
+            !lines.contains(&"[profile.release]"),
+            "release bleibt unverändert für Messtests und Fuzzing"
+        );
+        let readme = std::fs::read_to_string(root.join("README.md")).expect("README lesbar");
+        assert!(
+            readme.contains(
+                "cargo build --profile wasm -p ruanim-web --target wasm32-unknown-unknown"
+            )
+        );
+        assert!(readme.contains("target/wasm32-unknown-unknown/wasm/ruanim_web.wasm"));
+        assert!(!readme.contains("about 575 KB"));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri sperrt den Dateizugriff")]
     fn order_has_no_comments() {
         for (name, text) in Order::every() {
             assert_eq!(
