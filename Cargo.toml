@@ -1,6 +1,6 @@
 [package]
 name = "ruanim"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "Dependency-free animation, smooth-scroll and gesture core in safe Rust: commands and timestamps in, numbers and events out."
 license = "MIT OR Apache-2.0"
@@ -19,3 +19,10 @@ members = [".", "ruanim-mcp", "ruanim-web"]
 path = "src/lib.rs"
 
 [dependencies]
+
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

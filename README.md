@@ -160,8 +160,10 @@ RuAnim is also listed in the [Glama MCP directory](https://glama.ai/mcp/servers/
 The crate `ruanim-web` builds the core as a WebAssembly module with plain exports, without bindgen or generated glue. It is the only place with `unsafe`, limited to pointers and memory.
 
 ```sh
-cargo build --release -p ruanim-web --target wasm32-unknown-unknown
+cargo build --profile wasm -p ruanim-web --target wasm32-unknown-unknown
 ```
+
+The module lands in `target/wasm32-unknown-unknown/wasm/ruanim_web.wasm`. The `wasm` profile builds on `release` and adds `opt-level = "z"`, `lto = true`, `codegen-units = 1` and `panic = "abort"`; the shared `release` profile stays as it is.
 
 ```js
 const { instance } = await WebAssembly.instantiateStreaming(fetch("ruanim_web.wasm"));
@@ -196,7 +198,7 @@ requestAnimationFrame(loop);
 | `ruanim_scroll(world)` | root scroll position |
 | `ruanim_values(world)`, `ruanim_values_len(world)` | lane values as `f64`, without copying |
 
-The release module is about 575 KB.
+Module size, measured on 2026-12-08: 584,255 bytes (584.3 KB) with `--release`, 569,324 bytes (569.3 KB) with `--profile wasm`.
 
 ## Performance
 
