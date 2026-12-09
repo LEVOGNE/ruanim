@@ -101,12 +101,37 @@ class Lock:
         self.path = path
         self.held = False
 
+    def stale(self, owner: str):
+        try:
+            pid = int(owner.split()[0])
+        except (IndexError, ValueError):
+            return True
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            return False
+        return False
+
+    def open(self):
+        return os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+
     def __enter__(self):
         try:
-            handle = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            handle = self.open()
         except FileExistsError:
-            owner = self.path.read_text().strip() if self.path.exists() else "?"
-            raise SystemExit(f"Ein anderer Lauf hält die Sperre ({owner}): {self.path}")
+            try:
+                owner = self.path.read_text().strip()
+            except OSError:
+                owner = ""
+            if not self.stale(owner):
+                raise SystemExit(f"Ein anderer Lauf hält die Sperre ({owner}): {self.path}")
+            self.path.unlink(missing_ok=True)
+            try:
+                handle = self.open()
+            except FileExistsError:
+                raise SystemExit(f"Ein anderer Lauf hält die Sperre: {self.path}")
         os.write(handle, f"{os.getpid()} {time.strftime('%Y-%m-%d %H:%M:%S')}".encode())
         os.close(handle)
         self.held = True
