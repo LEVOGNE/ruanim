@@ -1,3 +1,6 @@
+//! Foundation: maths, time, slots, handles, easing, springs, decay, colors, matrices, lanes and replies.
+//! It knows no other area and is the only home of the motion formulas.
+
 use std::fmt;
 
 /// Scalar maths helpers shared by every area; all take and return `f64`.

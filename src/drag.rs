@@ -1,3 +1,6 @@
+//! Pointers and gestures: draggable elements, recognizers and contacts.
+//! Builds on the foundation and the scroll area and is the only source of pointer state.
+
 use crate::base::{
     Animate, Decay, Detents, Gap, Handle, Maths, Motion, Reply, Rubber, Slots, Spill, Spring,
     Ticks, Tracker,

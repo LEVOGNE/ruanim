@@ -5,7 +5,8 @@
 //! loop needs no JSON: `ruanim_frame`, `ruanim_scroll` and `ruanim_values` read numbers directly.
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use ruanim::{Command, Dimensions, Options, Remote, World};
+use ruanim::prelude::{Command, Remote, World};
+use ruanim::scroll::{Dimensions, Options};
 use std::ptr;
 
 /// One world plus the text of its last answer, owned by the host through a pointer.

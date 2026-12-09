@@ -4,18 +4,18 @@ version = 4
 
 [[package]]
 name = "ruanim"
-version = "0.1.4"
+version = "0.1.5"
 
 [[package]]
 name = "ruanim-mcp"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "ruanim",
 ]
 
 [[package]]
 name = "ruanim-web"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "ruanim",
 ]

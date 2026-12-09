@@ -1,4 +1,6 @@
-use ruanim::{Command, Dimensions, Invalid, Options, Request, Scope, ScrollCommand, Target, World};
+use ruanim::base::Invalid;
+use ruanim::prelude::{Command, ScrollCommand, World};
+use ruanim::scroll::{Dimensions, Options, Request, Scope, Target};
 
 struct SmoothScroll {
     world: World,
