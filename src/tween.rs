@@ -1,3 +1,6 @@
+//! Time-driven motion: clips, timelines, staggers and followers.
+//! Builds on the foundation and is the only source of motion over time.
+
 use crate::base::{
     Animate, Cue, Detents, Easing, Handle, Invalid, Lanes, Maths, Motion, Random, Reply, Shape,
     Slots, Spill, Throttle, Ticks,

@@ -1,7 +1,7 @@
-use ruanim::{
-    ClipCommand, ClipSpec, Command, Dimensions, Easing, Handle, Invalid, Key, Kind, LaneCommand,
-    Options, Playback, Stagger, TrackSpec, World,
-};
+use ruanim::base::{Invalid, Kind};
+use ruanim::prelude::{ClipCommand, Command, Easing, Handle, LaneCommand, World};
+use ruanim::scroll::{Dimensions, Options};
+use ruanim::tween::{ClipSpec, Key, Playback, Stagger, TrackSpec};
 
 struct StaggeredRow {
     world: World,

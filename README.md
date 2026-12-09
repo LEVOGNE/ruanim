@@ -27,7 +27,9 @@ Minimum supported Rust version: 1.88 (edition 2024).
 ## Quick start
 
 ```rust
-use ruanim::{Command, Dimensions, Invalid, Options, Request, Scope, ScrollCommand, Target, World};
+use ruanim::base::Invalid;
+use ruanim::prelude::{Command, ScrollCommand, World};
+use ruanim::scroll::{Dimensions, Options, Request, Scope, Target};
 
 fn main() -> Result<(), Invalid> {
     let page = Dimensions::new(800.0, 600.0, 800.0, 3000.0);
@@ -43,6 +45,10 @@ fn main() -> Result<(), Invalid> {
     Ok(())
 }
 ```
+
+## Modules
+
+The crate root holds `World`, `Command`, `Event` and `Remote`. Everything else lives in one public module per area, from the bottom up: `ruanim::base`, `ruanim::tween`, `ruanim::scroll`, `ruanim::drag` and `ruanim::form`. `ruanim::prelude` re-exports the names most hosts need: `World`, `Command`, `Event`, `Remote`, `Reply`, `Handle`, `Easing` and the per-area commands.
 
 ## How it works
 

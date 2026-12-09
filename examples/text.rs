@@ -1,4 +1,6 @@
-use ruanim::{Dimensions, Invalid, Options, Remote, World};
+use ruanim::base::Invalid;
+use ruanim::prelude::{Remote, World};
+use ruanim::scroll::{Dimensions, Options};
 
 struct TextSession {
     world: World,

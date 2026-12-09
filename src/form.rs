@@ -1,3 +1,6 @@
+//! Shapes: paths, morphs, strokes, flips and text forms.
+//! Builds on the foundation and is the only source of paths and forms.
+
 use crate::base::{Handle, Invalid, Lanes, Maths, Random, Reply, Slots};
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, TAU};

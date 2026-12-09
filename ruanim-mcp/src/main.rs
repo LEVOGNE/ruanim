@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
-use ruanim::{Command, Dimensions, Gap, Invalid, Json, Options, Remote, World};
+use ruanim::base::{Gap, Invalid, Json};
+use ruanim::prelude::{Command, Remote, World};
+use ruanim::scroll::{Dimensions, Options};
 use std::io::{self, BufRead, Read, Write};
 use std::process::ExitCode;
 

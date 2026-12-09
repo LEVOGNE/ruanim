@@ -5,7 +5,8 @@
 //! [`World::values`], [`World::changed`] and the engines, and events from [`World::drain`].
 //!
 //! ```
-//! use ruanim::{Command, Dimensions, Options, Request, Scope, ScrollCommand, Target, World};
+//! use ruanim::prelude::{Command, ScrollCommand, World};
+//! use ruanim::scroll::{Dimensions, Options, Request, Scope, Target};
 //!
 //! let page = Dimensions::new(800.0, 600.0, 800.0, 3000.0);
 //! let mut world = World::new(Options::default(), page, 0.0)?;
@@ -17,22 +18,34 @@
 //!     time += 1000.0 / 60.0;
 //! }
 //! assert_eq!(world.root().scroll(), 1000.0);
-//! # Ok::<(), ruanim::Invalid>(())
+//! # Ok::<(), ruanim::base::Invalid>(())
 //! ```
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-mod base;
-mod drag;
-mod form;
-mod scroll;
-mod tween;
+pub mod base;
+pub mod drag;
+pub mod form;
+pub mod scroll;
+pub mod tween;
 
-pub use base::*;
-pub use drag::*;
-pub use form::*;
-pub use scroll::*;
-pub use tween::*;
+/// The small set of names most hosts need: the world, its commands and events,
+/// the remote text interface, replies, handles, easings and the per-area commands.
+/// Everything else lives in its area module.
+pub mod prelude {
+    pub use crate::base::{Easing, Handle, LaneCommand, Reply, TempoCommand};
+    pub use crate::drag::{DragCommand, RecognizerCommand};
+    pub use crate::form::FormCommand;
+    pub use crate::scroll::{ScrollCommand, WatchCommand};
+    pub use crate::tween::{ClipCommand, FollowCommand, GroupCommand};
+    pub use crate::{Command, Event, Remote, World};
+}
+
+use base::*;
+use drag::*;
+use form::*;
+use scroll::*;
+use tween::*;
 
 use drag::{Drags, Recognizers};
 use form::Forms;
@@ -2410,6 +2423,36 @@ mod tests {
             }
             path
         }
+    }
+
+    #[test]
+    fn every_area_is_a_public_module_and_the_prelude_drives_a_world() {
+        use crate::prelude::{Command, Event, Remote, ScrollCommand, World};
+
+        let page = crate::scroll::Dimensions::new(800.0, 600.0, 800.0, 3000.0);
+        let mut world = World::new(crate::scroll::Options::default(), page, 0.0).unwrap();
+        let goal = crate::scroll::Target::Value(500.0);
+        let request = crate::scroll::Request::default();
+        world.dispatch(ScrollCommand::ScrollTo(
+            crate::scroll::Scope::Root,
+            goal,
+            request,
+        ));
+        let mut time = 0.0;
+        while world.needs_frame() && time < 5000.0 {
+            world.dispatch(Command::Frame(time));
+            time += 1000.0 / 60.0;
+        }
+        assert_eq!(world.root().scroll(), 500.0);
+        let _events: Vec<Event> = world.drain().collect();
+        let mut remote = Remote;
+        let _ = &mut remote;
+        let _ = crate::base::Easing::Linear;
+        let _: Option<crate::tween::Stagger> = None;
+        let _: Option<crate::drag::Contact> = None;
+        let _: Option<crate::form::Form> = None;
+        let _: Option<crate::prelude::Reply> = None;
+        let _: Option<crate::prelude::Handle> = None;
     }
 
     #[test]

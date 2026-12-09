@@ -1,3 +1,6 @@
+//! Scrolling: root and nested scrollers, the smooth-scroll engine, snap, scroll-linked watches and layers.
+//! Builds on the foundation and is the only source of scroll state.
+
 use crate::base::{
     Animate, Countdown, Cue, Detents, Easing, Gap, Handle, Invalid, Maths, Motion, Reply, Rubber,
     Slots, Spill, Step, Tracker,
