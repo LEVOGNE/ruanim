@@ -116,5 +116,33 @@ class SizeCheckTests(unittest.TestCase):
         self.assertEqual(outcome.verdict, "grün")
 
 
+class LockTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.path = Path(self.folder.name) / "lauf.lock"
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_a_lock_of_a_dead_process_is_taken_over(self):
+        self.path.write_text("2147483646 2026-12-09 10:28:45")
+        with pruefung.Lock(self.path):
+            self.assertEqual(self.path.read_text().split()[0], str(os.getpid()))
+        self.assertFalse(self.path.exists())
+
+    def test_a_lock_without_readable_owner_is_taken_over(self):
+        self.path.write_text("")
+        with pruefung.Lock(self.path):
+            self.assertTrue(self.path.exists())
+        self.assertFalse(self.path.exists())
+
+    def test_a_lock_of_a_live_process_stays(self):
+        self.path.write_text(f"{os.getpid()} 2026-12-09 10:28:45")
+        with self.assertRaises(SystemExit):
+            with pruefung.Lock(self.path):
+                pass
+        self.assertTrue(self.path.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
