@@ -3640,6 +3640,13 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
+    fn empty_reply_is_not_contained_in_others() {
+        assert!(!Reply::PREVENT.contains(Reply::NONE));
+        assert!(!Reply::NONE.contains(Reply::NONE));
+        assert!(Reply::PREVENT.with(Reply::STOP).contains(Reply::STOP));
+    }
+
+    #[test]
     fn text_and_number_utilities_match_the_reference() {
         let pads = [
             (2.5, 0),

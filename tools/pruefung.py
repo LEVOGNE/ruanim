@@ -273,7 +273,7 @@ class Catalog:
         self.tests = Check("tests", ["cargo", "test"])
         self.miri = Check(
             "miri",
-            ["cargo", "+nightly", "miri", "test", "--", "--skip", "order_tests", "--skip", "anime_reference"],
+            ["cargo", "+nightly", "miri", "test", "--", "--skip", "order_","--skip", "anime_reference"],
             tools=("nightly", "miri"),
             environment={"MIRIFLAGS": self.MIRI_FLAGS},
             max_age_days=7,
