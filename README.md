@@ -222,7 +222,9 @@ requestAnimationFrame(loop);
 | `ruanim_scroll(world)` | root scroll position |
 | `ruanim_values(world)`, `ruanim_values_len(world)` | lane values as `f64`, without copying |
 
-Module size, measured on 2026-12-08: 584,255 bytes (584.3 KB) with `--release`, 569,324 bytes (569.3 KB) with `--profile wasm`.
+Module size, measured on 2026-12-10: 571,129 bytes (571.1 KB) with `--profile wasm`, 296,222 bytes (296.2 KB) with `--profile wasm --no-default-features --features scroll`.
+
+`ruanim-web` passes the features `scroll`, `tween`, `drag` and `form` on to the core; all four are on by default, and `remote` is always on. The smooth-scroll build is `cargo build --profile wasm -p ruanim-web --target wasm32-unknown-unknown --no-default-features --features scroll`. The target size of the scroll build is at most 300,000 bytes.
 
 ## Performance
 

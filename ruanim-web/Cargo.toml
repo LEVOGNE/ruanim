@@ -1,6 +1,6 @@
 [package]
 name = "ruanim-web"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2024"
 description = "WebAssembly exports for the RuAnim animation core, without bindgen or outside code."
 license = "MIT OR Apache-2.0"
@@ -15,5 +15,12 @@ include = ["src/**/*.rs", "LICENSE-MIT", "LICENSE-APACHE"]
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["scroll", "tween", "drag", "form"]
+scroll = ["ruanim/scroll"]
+tween = ["ruanim/tween"]
+drag = ["ruanim/drag"]
+form = ["ruanim/form"]
+
 [dependencies]
-ruanim = { path = "..", version = "0.1.7" }
+ruanim = { path = "..", version = "0.1.8", default-features = false, features = ["remote"] }

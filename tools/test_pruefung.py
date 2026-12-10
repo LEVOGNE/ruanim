@@ -116,6 +116,71 @@ class SizeCheckTests(unittest.TestCase):
         self.assertEqual(outcome.verdict, "grün")
 
 
+class ScrollSizeCheckTests(unittest.TestCase):
+    REPO = Path(__file__).resolve().parent.parent
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.root = Path(self.folder.name)
+        self.catalog = pruefung.Catalog()
+        self.check = self.catalog.wasm_size_scroll
+        self.environment = mock.patch.dict(os.environ, {}, clear=False)
+        self.environment.start()
+        os.environ.pop("CARGO_TARGET_DIR", None)
+        self.readme(1000, 1100)
+
+    def tearDown(self):
+        self.environment.stop()
+        self.folder.cleanup()
+
+    def readme(self, size, goal):
+        text = (
+            "Module size: 9,999 bytes (10.0 KB) with `--profile wasm`, "
+            f"{size:,} bytes (1.0 KB) with `--profile wasm --no-default-features --features scroll`.\n"
+            f"The target size of the scroll build is at most {goal:,} bytes.\n"
+        )
+        (self.root / "README.md").write_text(text)
+
+    def artifact(self, size):
+        path = self.root / "target" / pruefung.SizeCheck.ARTIFACT
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\0" * size)
+
+    def test_only_full_builds_the_scroll_module_with_scroll_only(self):
+        self.assertIn(self.check, self.catalog.profile("full")[0])
+        self.assertNotIn(self.check, self.catalog.profile("quick")[0])
+        self.assertEqual(self.check.command[-3:], ["--no-default-features", "--features", "scroll"])
+
+    def test_the_readme_of_the_project_names_both_sizes_and_the_target(self):
+        self.assertIsNotNone(self.check.recorded(self.REPO))
+        self.assertIsNotNone(self.check.target(self.REPO))
+        self.assertIsNotNone(self.catalog.wasm_size.recorded(self.REPO))
+        self.assertGreater(self.catalog.wasm_size.recorded(self.REPO), self.check.recorded(self.REPO))
+
+    def test_each_check_reads_its_own_number(self):
+        self.assertEqual(self.check.recorded(self.root), 1000)
+        self.assertEqual(self.catalog.wasm_size.recorded(self.root), 9999)
+
+    def test_a_scroll_module_within_limit_and_target_passes(self):
+        self.artifact(1050)
+        self.assertEqual(self.check.inspect(self.root), "")
+
+    def test_a_scroll_module_over_five_percent_fails(self):
+        self.artifact(1051)
+        self.assertIn("über Grenze 1050", self.check.inspect(self.root))
+
+    def test_a_scroll_module_over_the_target_fails(self):
+        self.readme(1000, 1040)
+        self.artifact(1050)
+        self.assertIn("über Zielgröße 1040", self.check.inspect(self.root))
+
+    def test_a_readme_without_target_fails(self):
+        text = (self.root / "README.md").read_text().splitlines()[0] + "\n"
+        (self.root / "README.md").write_text(text)
+        self.artifact(10)
+        self.assertIn("Zielgröße", self.check.inspect(self.root))
+
+
 class LockTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
