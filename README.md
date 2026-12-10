@@ -24,6 +24,24 @@ cargo add ruanim
 
 Minimum supported Rust version: 1.88 (edition 2024).
 
+### Cargo features
+
+Every area is a feature. The default enables all of them.
+
+| Feature | Enables |
+| --- | --- |
+| `scroll` | `ruanim::scroll`, scroll and watch commands and events, the root scroll area of `World` |
+| `tween` | `ruanim::tween`, clip, follow and group commands |
+| `drag` | `ruanim::drag`, drag and gesture commands (needs `scroll`, enabled with it) |
+| `form` | `ruanim::form`, path and form commands |
+| `remote` | `Remote`, the JSON text commands; its command names (`Remote::NAMES`) follow the enabled areas |
+
+```sh
+cargo add ruanim --no-default-features --features scroll
+```
+
+Without `scroll`, `World::new()` takes no arguments and `World::root` and the other scroll accessors are absent. Watches drive clips only with `scroll` and `tween` together. Groups need `tween`.
+
 ## Quick start
 
 ```rust
@@ -48,7 +66,7 @@ fn main() -> Result<(), Invalid> {
 
 ## Modules
 
-The crate root holds `World`, `Command`, `Event` and `Remote`. Everything else lives in one public module per area, from the bottom up: `ruanim::base`, `ruanim::tween`, `ruanim::scroll`, `ruanim::drag` and `ruanim::form`. `ruanim::prelude` re-exports the names most hosts need: `World`, `Command`, `Event`, `Remote`, `Reply`, `Handle`, `Easing` and the per-area commands.
+The crate root holds `World`, `Command`, `Event` and, with `remote`, `Remote`. Everything else lives in one public module per area, from the bottom up: `ruanim::base`, `ruanim::tween`, `ruanim::scroll`, `ruanim::drag` and `ruanim::form`. `ruanim::prelude` re-exports the names most hosts need: `World`, `Command`, `Event`, `Remote`, `Reply`, `Handle`, `Easing` and the per-area commands.
 
 ## How it works
 

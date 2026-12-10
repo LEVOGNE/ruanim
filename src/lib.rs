@@ -22,35 +22,53 @@
 //! ```
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+#![cfg_attr(
+    not(all(
+        feature = "scroll",
+        feature = "tween",
+        feature = "drag",
+        feature = "form"
+    )),
+    allow(dead_code)
+)]
 
 pub mod base;
+#[cfg(feature = "drag")]
 pub mod drag;
+#[cfg(feature = "form")]
 pub mod form;
+#[cfg(feature = "scroll")]
 pub mod scroll;
+#[cfg(feature = "tween")]
 pub mod tween;
 
 /// The small set of names most hosts need: the world, its commands and events,
 /// the remote text interface, replies, handles, easings and the per-area commands.
 /// Everything else lives in its area module.
 pub mod prelude {
+    #[cfg(feature = "remote")]
+    pub use crate::Remote;
     pub use crate::base::{Easing, Handle, LaneCommand, Reply, TempoCommand};
+    #[cfg(feature = "drag")]
     pub use crate::drag::{DragCommand, RecognizerCommand};
+    #[cfg(feature = "form")]
     pub use crate::form::FormCommand;
+    #[cfg(feature = "scroll")]
     pub use crate::scroll::{ScrollCommand, WatchCommand};
+    #[cfg(feature = "tween")]
     pub use crate::tween::{ClipCommand, FollowCommand, GroupCommand};
-    pub use crate::{Command, Event, Remote, World};
+    pub use crate::{Command, Event, World};
 }
 
 use base::*;
+#[cfg(feature = "drag")]
 use drag::*;
+#[cfg(feature = "form")]
 use form::*;
+#[cfg(feature = "scroll")]
 use scroll::*;
+#[cfg(feature = "tween")]
 use tween::*;
-
-use drag::{Drags, Recognizers};
-use form::Forms;
-use scroll::{Scrollers, WatchOrder, Watches};
-use tween::Clips;
 
 /// Every operation the host can trigger. Each one has a name `area.verb` ([`Command::name`])
 /// and runs through [`World::dispatch`]. Commands with non-finite numbers are rejected there.
@@ -59,22 +77,30 @@ pub enum Command<'a> {
     /// Advances the world to the host time in milliseconds (`requestAnimationFrame`).
     Frame(f64),
     /// Input, targets, sizes and snap for the root and nested scroll areas.
+    #[cfg(feature = "scroll")]
     Scroll(ScrollCommand<'a>),
     /// Creates, writes and removes lanes, the output channels read by the host.
     Lane(LaneCommand<'a>),
     /// Time-driven clips and timelines.
+    #[cfg(feature = "tween")]
     Clip(ClipCommand<'a>),
     /// Followers that chase a lane with a spring or damping.
+    #[cfg(feature = "tween")]
     Follow(FollowCommand<'a>),
     /// Pauses, resumes, reverts or removes everything tagged with a group.
+    #[cfg(feature = "tween")]
     Group(GroupCommand),
     /// Scroll-linked watches that scrub clips or write lanes.
+    #[cfg(feature = "scroll")]
     Watch(WatchCommand<'a>),
     /// Draggable elements with throw, snap and edge scrolling.
+    #[cfg(feature = "drag")]
     Drag(DragCommand<'a>),
     /// Gesture recognizers for tap, double tap, long press, swipe, pinch and turn.
+    #[cfg(feature = "drag")]
     Recognizer(RecognizerCommand),
     /// Paths, morphs, strokes, flips and text forms.
+    #[cfg(feature = "form")]
     Form(FormCommand<'a>),
     /// Records the last `n` commands with reply and clock in a ring, `0` stops.
     /// Rejected above [`Trace::LIMIT`].
@@ -90,14 +116,22 @@ impl Command<'_> {
     pub fn name(&self) -> &'static str {
         match self {
             Command::Frame(_) => "world.frame",
+            #[cfg(feature = "scroll")]
             Command::Scroll(command) => command.name(),
             Command::Lane(command) => command.name(),
+            #[cfg(feature = "tween")]
             Command::Clip(command) => command.name(),
+            #[cfg(feature = "tween")]
             Command::Follow(command) => command.name(),
+            #[cfg(feature = "tween")]
             Command::Group(command) => command.name(),
+            #[cfg(feature = "scroll")]
             Command::Watch(command) => command.name(),
+            #[cfg(feature = "drag")]
             Command::Drag(command) => command.name(),
+            #[cfg(feature = "drag")]
             Command::Recognizer(command) => command.name(),
+            #[cfg(feature = "form")]
             Command::Form(command) => command.name(),
             Command::Trace(_) => "trace.set",
             Command::Pace(_) => "world.pace",
@@ -109,19 +143,29 @@ impl Command<'_> {
         match self {
             Command::Frame(time) => time.is_finite(),
             Command::Lane(command) => command.finite(),
+            #[cfg(feature = "tween")]
             Command::Clip(command) => command.finite(),
+            #[cfg(feature = "tween")]
             Command::Follow(command) => command.finite(),
+            #[cfg(feature = "scroll")]
             Command::Watch(command) => command.finite(),
+            #[cfg(feature = "drag")]
             Command::Drag(command) => command.finite(),
+            #[cfg(feature = "drag")]
             Command::Recognizer(command) => command.finite(),
+            #[cfg(feature = "form")]
             Command::Form(command) => command.finite(),
             Command::Tempo(command) => command.finite(),
+            #[cfg(feature = "scroll")]
             Command::Scroll(command) => command.finite(),
-            Command::Group(_) | Command::Trace(_) | Command::Pace(_) => true,
+            #[cfg(feature = "tween")]
+            Command::Group(_) => true,
+            Command::Trace(_) | Command::Pace(_) => true,
         }
     }
 }
 
+#[cfg(feature = "scroll")]
 impl<'a> From<ScrollCommand<'a>> for Command<'a> {
     fn from(command: ScrollCommand<'a>) -> Self {
         Command::Scroll(command)
@@ -134,30 +178,35 @@ impl<'a> From<LaneCommand<'a>> for Command<'a> {
     }
 }
 
+#[cfg(feature = "tween")]
 impl<'a> From<FollowCommand<'a>> for Command<'a> {
     fn from(command: FollowCommand<'a>) -> Self {
         Command::Follow(command)
     }
 }
 
+#[cfg(feature = "scroll")]
 impl<'a> From<WatchCommand<'a>> for Command<'a> {
     fn from(command: WatchCommand<'a>) -> Self {
         Command::Watch(command)
     }
 }
 
+#[cfg(feature = "drag")]
 impl<'a> From<DragCommand<'a>> for Command<'a> {
     fn from(command: DragCommand<'a>) -> Self {
         Command::Drag(command)
     }
 }
 
+#[cfg(feature = "drag")]
 impl From<RecognizerCommand> for Command<'_> {
     fn from(command: RecognizerCommand) -> Self {
         Command::Recognizer(command)
     }
 }
 
+#[cfg(feature = "form")]
 impl<'a> From<FormCommand<'a>> for Command<'a> {
     fn from(command: FormCommand<'a>) -> Self {
         Command::Form(command)
@@ -170,12 +219,14 @@ impl From<TempoCommand> for Command<'_> {
     }
 }
 
+#[cfg(feature = "tween")]
 impl From<GroupCommand> for Command<'_> {
     fn from(command: GroupCommand) -> Self {
         Command::Group(command)
     }
 }
 
+#[cfg(feature = "tween")]
 impl<'a> From<ClipCommand<'a>> for Command<'a> {
     fn from(command: ClipCommand<'a>) -> Self {
         Command::Clip(command)
@@ -186,14 +237,19 @@ impl<'a> From<ClipCommand<'a>> for Command<'a> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
     /// Scroll movement, start, completion, interruption and snap.
+    #[cfg(feature = "scroll")]
     Scroll(ScrollEvent),
     /// Clip began, looped, marker, paused, completed and cancelled.
+    #[cfg(feature = "tween")]
     Clip(ClipEvent),
     /// Watch enter, leave, progress and done.
+    #[cfg(feature = "scroll")]
     Watch(WatchEvent),
     /// Drag grabbed, moved, snapped, released and settled.
+    #[cfg(feature = "drag")]
     Drag(DragEvent),
     /// Recognized tap, double tap, long press, swipe, pinch and turn.
+    #[cfg(feature = "drag")]
     Recognizer(RecognizerEvent),
     /// Number of oldest events dropped because the host did not drain in time.
     Lost(u64),
@@ -201,62 +257,87 @@ pub enum Event {
 
 impl Event {
     /// The scroll event, if this is one.
+    #[cfg(feature = "scroll")]
     pub fn scroll(self) -> Option<ScrollEvent> {
         match self {
             Event::Scroll(event) => Some(event),
-            Event::Clip(_)
-            | Event::Watch(_)
-            | Event::Drag(_)
-            | Event::Recognizer(_)
-            | Event::Lost(_) => None,
+            #[cfg(feature = "tween")]
+            Event::Clip(_) => None,
+            #[cfg(feature = "scroll")]
+            Event::Watch(_) => None,
+            #[cfg(feature = "drag")]
+            Event::Drag(_) => None,
+            #[cfg(feature = "drag")]
+            Event::Recognizer(_) => None,
+            Event::Lost(_) => None,
         }
     }
 
     /// The clip event, if this is one.
+    #[cfg(feature = "tween")]
     pub fn clip(self) -> Option<ClipEvent> {
         match self {
             Event::Clip(event) => Some(event),
-            Event::Scroll(_)
-            | Event::Watch(_)
-            | Event::Drag(_)
-            | Event::Recognizer(_)
-            | Event::Lost(_) => None,
+            #[cfg(feature = "scroll")]
+            Event::Scroll(_) => None,
+            #[cfg(feature = "scroll")]
+            Event::Watch(_) => None,
+            #[cfg(feature = "drag")]
+            Event::Drag(_) => None,
+            #[cfg(feature = "drag")]
+            Event::Recognizer(_) => None,
+            Event::Lost(_) => None,
         }
     }
 
     /// The watch event, if this is one.
+    #[cfg(feature = "scroll")]
     pub fn watch(self) -> Option<WatchEvent> {
         match self {
             Event::Watch(event) => Some(event),
-            Event::Scroll(_)
-            | Event::Clip(_)
-            | Event::Drag(_)
-            | Event::Recognizer(_)
-            | Event::Lost(_) => None,
+            #[cfg(feature = "scroll")]
+            Event::Scroll(_) => None,
+            #[cfg(feature = "tween")]
+            Event::Clip(_) => None,
+            #[cfg(feature = "drag")]
+            Event::Drag(_) => None,
+            #[cfg(feature = "drag")]
+            Event::Recognizer(_) => None,
+            Event::Lost(_) => None,
         }
     }
 
     /// The drag event, if this is one.
+    #[cfg(feature = "drag")]
     pub fn drag(self) -> Option<DragEvent> {
         match self {
             Event::Drag(event) => Some(event),
-            Event::Scroll(_)
-            | Event::Clip(_)
-            | Event::Watch(_)
-            | Event::Recognizer(_)
-            | Event::Lost(_) => None,
+            #[cfg(feature = "scroll")]
+            Event::Scroll(_) => None,
+            #[cfg(feature = "tween")]
+            Event::Clip(_) => None,
+            #[cfg(feature = "scroll")]
+            Event::Watch(_) => None,
+            #[cfg(feature = "drag")]
+            Event::Recognizer(_) => None,
+            Event::Lost(_) => None,
         }
     }
 
     /// The gesture, if this is one.
+    #[cfg(feature = "drag")]
     pub fn recognizer(self) -> Option<RecognizerEvent> {
         match self {
             Event::Recognizer(event) => Some(event),
-            Event::Scroll(_)
-            | Event::Clip(_)
-            | Event::Watch(_)
-            | Event::Drag(_)
-            | Event::Lost(_) => None,
+            #[cfg(feature = "scroll")]
+            Event::Scroll(_) => None,
+            #[cfg(feature = "tween")]
+            Event::Clip(_) => None,
+            #[cfg(feature = "scroll")]
+            Event::Watch(_) => None,
+            #[cfg(feature = "drag")]
+            Event::Drag(_) => None,
+            Event::Lost(_) => None,
         }
     }
 
@@ -264,11 +345,16 @@ impl Event {
     pub fn lost(self) -> Option<u64> {
         match self {
             Event::Lost(count) => Some(count),
-            Event::Scroll(_)
-            | Event::Clip(_)
-            | Event::Watch(_)
-            | Event::Drag(_)
-            | Event::Recognizer(_) => None,
+            #[cfg(feature = "scroll")]
+            Event::Scroll(_) => None,
+            #[cfg(feature = "tween")]
+            Event::Clip(_) => None,
+            #[cfg(feature = "scroll")]
+            Event::Watch(_) => None,
+            #[cfg(feature = "drag")]
+            Event::Drag(_) => None,
+            #[cfg(feature = "drag")]
+            Event::Recognizer(_) => None,
         }
     }
 }
@@ -276,12 +362,18 @@ impl Event {
 /// The switchboard. Owns every area, routes each [`Command`] to it and collects the answers.
 #[derive(Debug)]
 pub struct World {
+    #[cfg(feature = "scroll")]
     scroll: Scrollers,
     lanes: Lanes,
+    #[cfg(feature = "tween")]
     clips: Clips,
+    #[cfg(feature = "scroll")]
     watches: Watches,
+    #[cfg(feature = "drag")]
     drags: Drags,
+    #[cfg(feature = "drag")]
     recognizers: Recognizers,
+    #[cfg(feature = "form")]
     forms: Forms,
     trace: Trace,
     clock: Ticks,
@@ -292,25 +384,43 @@ pub struct World {
 
 impl World {
     /// Most nested scroll areas alive at once; when full, the least recently used area at rest makes room, and a new area is rejected only while all are moving.
+    #[cfg(feature = "scroll")]
     pub const NESTED_LIMIT: usize = Scrollers::NESTED_LIMIT;
 
     /// Creates a world for a root scroll area with the given options, sizes and current scroll
     /// position. Fails with [`Invalid`] on non-finite numbers.
+    #[cfg(feature = "scroll")]
     pub fn new(options: Options, dimensions: Dimensions, actual: f64) -> Result<Self, Invalid> {
-        Ok(Self {
-            scroll: Scrollers::new(options, dimensions, actual)?,
+        Ok(Self::bare(Scrollers::new(options, dimensions, actual)?))
+    }
+
+    /// Creates a world without a scroll area, for builds without the `scroll` feature.
+    #[cfg(not(feature = "scroll"))]
+    pub fn new() -> Self {
+        Self::bare()
+    }
+
+    fn bare(#[cfg(feature = "scroll")] scroll: Scrollers) -> Self {
+        Self {
+            #[cfg(feature = "scroll")]
+            scroll,
             lanes: Lanes::new(),
+            #[cfg(feature = "tween")]
             clips: Clips::new(),
+            #[cfg(feature = "scroll")]
             watches: Watches::new(),
+            #[cfg(feature = "drag")]
             drags: Drags::new(),
+            #[cfg(feature = "drag")]
             recognizers: Recognizers::new(),
+            #[cfg(feature = "form")]
             forms: Forms::new(),
             trace: Trace::default(),
             clock: Ticks::ZERO,
             pace: None,
             tempo: Tempo::new(),
             spill: Spill::default(),
-        })
+        }
     }
 
     /// Runs one command and answers with a [`Reply`]. Commands with non-finite numbers are
@@ -335,68 +445,23 @@ impl World {
 
     fn run(&mut self, command: Command<'_>) -> Reply {
         match command {
-            Command::Frame(time) => {
-                let time = self.pace.as_mut().map_or(time, |pace| pace.steady(time));
-                if let Some(clock) = self.tempo.advance(time) {
-                    self.clock = clock;
-                }
-                self.lanes.begin_frame();
-                let push = self.drags.frame(time);
-                self.drags.carry(self.scroll.push(push));
-                self.recognizers.frame(time);
-                let reply = self.scroll.frame(time);
-                self.watches.frame(time, &self.scroll);
-                for order in self.watches.orders() {
-                    match order {
-                        WatchOrder::Scrub(clip, progress) => {
-                            self.clips.scrub(clip, progress, &mut self.lanes)
-                        }
-                        WatchOrder::Cue(clip, cue) => self.clips.cue(clip, cue, &mut self.lanes),
-                        WatchOrder::Put(lane, channel, value) => {
-                            self.lanes.put(lane, usize::from(channel), value)
-                        }
-                    }
-                }
-                self.clips.frame(self.clock, &mut self.lanes);
-                self.forms.frame(&mut self.lanes);
-                self.lanes.end_frame();
-                reply
-            }
+            Command::Frame(time) => self.frame(time),
+            #[cfg(feature = "scroll")]
             Command::Scroll(command) => self.scroll.dispatch(command),
             Command::Lane(command) => self.lanes.dispatch(command),
+            #[cfg(feature = "tween")]
             Command::Clip(command) => self.clips.dispatch(command, &mut self.lanes),
+            #[cfg(feature = "tween")]
             Command::Follow(command) => self.clips.follow(command, &mut self.lanes),
-            Command::Group(command) => {
-                let reply = self.clips.group(command, &mut self.lanes);
-                if reply.is_none() {
-                    match command {
-                        GroupCommand::Pause(group) => {
-                            self.watches.pause(group, true);
-                            self.drags.pause(group, true);
-                            self.recognizers.pause(group, true);
-                        }
-                        GroupCommand::Resume(group) => {
-                            self.watches.pause(group, false);
-                            self.drags.pause(group, false);
-                            self.recognizers.pause(group, false);
-                        }
-                        GroupCommand::Revert(group) => {
-                            self.watches.discard(group);
-                            self.drags.discard(group, true);
-                            self.recognizers.discard(group);
-                        }
-                        GroupCommand::Remove(group) => {
-                            self.watches.discard(group);
-                            self.drags.discard(group, false);
-                            self.recognizers.discard(group);
-                        }
-                    }
-                }
-                reply
-            }
+            #[cfg(feature = "tween")]
+            Command::Group(command) => self.group(command),
+            #[cfg(feature = "scroll")]
             Command::Watch(command) => self.watches.dispatch(command),
+            #[cfg(feature = "drag")]
             Command::Drag(command) => self.drags.dispatch(command),
+            #[cfg(feature = "drag")]
             Command::Recognizer(command) => self.recognizers.dispatch(command),
+            #[cfg(feature = "form")]
             Command::Form(command) => self.forms.dispatch(command, &mut self.lanes),
             Command::Trace(capacity) => self.trace.set(capacity),
             Command::Pace(on) => {
@@ -407,53 +472,161 @@ impl World {
         }
     }
 
+    fn frame(&mut self, time: f64) -> Reply {
+        let time = self.pace.as_mut().map_or(time, |pace| pace.steady(time));
+        if let Some(clock) = self.tempo.advance(time) {
+            self.clock = clock;
+        }
+        self.lanes.begin_frame();
+        #[cfg(feature = "drag")]
+        {
+            let push = self.drags.frame(time);
+            self.drags.carry(self.scroll.push(push));
+            self.recognizers.frame(time);
+        }
+        #[cfg(feature = "scroll")]
+        let reply = self.scroll.frame(time);
+        #[cfg(not(feature = "scroll"))]
+        let reply = Reply::NONE;
+        #[cfg(feature = "scroll")]
+        {
+            self.watches.frame(time, &self.scroll);
+            for order in self.watches.orders() {
+                match order {
+                    #[cfg(feature = "tween")]
+                    WatchOrder::Scrub(clip, progress) => {
+                        self.clips.scrub(clip, progress, &mut self.lanes)
+                    }
+                    #[cfg(feature = "tween")]
+                    WatchOrder::Cue(clip, cue) => self.clips.cue(clip, cue, &mut self.lanes),
+                    #[cfg(not(feature = "tween"))]
+                    WatchOrder::Scrub(..) | WatchOrder::Cue(..) => {}
+                    WatchOrder::Put(lane, channel, value) => {
+                        self.lanes.put(lane, usize::from(channel), value)
+                    }
+                }
+            }
+        }
+        #[cfg(feature = "tween")]
+        self.clips.frame(self.clock, &mut self.lanes);
+        #[cfg(feature = "form")]
+        self.forms.frame(&mut self.lanes);
+        self.lanes.end_frame();
+        reply
+    }
+
+    #[cfg(feature = "tween")]
+    #[cfg(feature = "tween")]
+    fn group(&mut self, command: GroupCommand) -> Reply {
+        let reply = self.clips.group(command, &mut self.lanes);
+        #[cfg(feature = "scroll")]
+        if reply.is_none() {
+            match command {
+                GroupCommand::Pause(group) => {
+                    #[cfg(feature = "scroll")]
+                    self.watches.pause(group, true);
+                    #[cfg(feature = "drag")]
+                    {
+                        self.drags.pause(group, true);
+                        self.recognizers.pause(group, true);
+                    }
+                }
+                GroupCommand::Resume(group) => {
+                    #[cfg(feature = "scroll")]
+                    self.watches.pause(group, false);
+                    #[cfg(feature = "drag")]
+                    {
+                        self.drags.pause(group, false);
+                        self.recognizers.pause(group, false);
+                    }
+                }
+                GroupCommand::Revert(group) => {
+                    #[cfg(feature = "scroll")]
+                    self.watches.discard(group);
+                    #[cfg(feature = "drag")]
+                    {
+                        self.drags.discard(group, true);
+                        self.recognizers.discard(group);
+                    }
+                }
+                GroupCommand::Remove(group) => {
+                    #[cfg(feature = "scroll")]
+                    self.watches.discard(group);
+                    #[cfg(feature = "drag")]
+                    {
+                        self.drags.discard(group, false);
+                        self.recognizers.discard(group);
+                    }
+                }
+            }
+        }
+        reply
+    }
+
     /// Takes every event reported since the last drain. Undrained events are bounded; the loss is
     /// reported once as [`Event::Lost`].
     pub fn drain(&mut self) -> impl Iterator<Item = Event> + '_ {
-        self.drags
-            .drain()
-            .map(Event::Drag)
-            .chain(self.recognizers.drain().map(Event::Recognizer))
+        let events = std::iter::empty();
+        #[cfg(feature = "drag")]
+        let events = events
+            .chain(self.drags.drain().map(Event::Drag))
+            .chain(self.recognizers.drain().map(Event::Recognizer));
+        #[cfg(feature = "scroll")]
+        let events = events
             .chain(self.scroll.drain().map(Event::Scroll))
-            .chain(self.watches.drain().map(Event::Watch))
-            .chain(self.clips.drain().map(Event::Clip))
-            .chain(self.spill.take().map(Event::Lost))
+            .chain(self.watches.drain().map(Event::Watch));
+        #[cfg(feature = "tween")]
+        let events = events.chain(self.clips.drain().map(Event::Clip));
+        events.chain(self.spill.take().map(Event::Lost))
     }
 
     fn contain(&mut self) {
-        self.drags.spill(&mut self.spill);
-        self.recognizers.spill(&mut self.spill);
-        self.scroll.spill(&mut self.spill);
-        self.watches.spill(&mut self.spill);
+        #[cfg(feature = "drag")]
+        {
+            self.drags.spill(&mut self.spill);
+            self.recognizers.spill(&mut self.spill);
+        }
+        #[cfg(feature = "scroll")]
+        {
+            self.scroll.spill(&mut self.spill);
+            self.watches.spill(&mut self.spill);
+        }
+        #[cfg(feature = "tween")]
         self.clips.spill(&mut self.spill);
     }
 
     /// The root scroll engine.
+    #[cfg(feature = "scroll")]
     pub fn root(&self) -> &Engine {
         self.scroll.root()
     }
 
     /// A nested scroll engine by id.
+    #[cfg(feature = "scroll")]
     pub fn nested(&self, id: u64) -> Option<&Engine> {
         self.scroll.nested(id)
     }
 
     /// Ids of all nested scroll areas.
+    #[cfg(feature = "scroll")]
     pub fn nested_ids(&self) -> impl Iterator<Item = u64> + '_ {
         self.scroll.nested_ids()
     }
 
     /// The snap setup of the root, if any.
+    #[cfg(feature = "scroll")]
     pub fn snap(&self) -> Option<&Snap> {
         self.scroll.snap()
     }
 
     /// The anchor the last click scrolled to, empty if none.
+    #[cfg(feature = "scroll")]
     pub fn anchor(&self) -> &str {
         self.scroll.anchor()
     }
 
     /// Width and height of the window, the root size until the host names one.
+    #[cfg(feature = "scroll")]
     pub fn viewport(&self) -> (f64, f64) {
         self.scroll.viewport()
     }
@@ -479,55 +652,81 @@ impl World {
     }
 
     /// A clip by handle.
+    #[cfg(feature = "tween")]
     pub fn clip(&self, handle: Handle) -> Option<&Clip> {
         self.clips.get(handle)
     }
 
     /// A watch by handle.
+    #[cfg(feature = "scroll")]
     pub fn watch(&self, handle: Handle) -> Option<&Watch> {
         self.watches.get(handle)
     }
 
     /// A drag by handle.
+    #[cfg(feature = "drag")]
     pub fn drag(&self, handle: Handle) -> Option<&Drag> {
         self.drags.get(handle)
     }
 
     /// A gesture recognizer by handle.
+    #[cfg(feature = "drag")]
     pub fn recognizer(&self, handle: Handle) -> Option<&Recognizer> {
         self.recognizers.get(handle)
     }
 
     /// A follower by handle.
+    #[cfg(feature = "tween")]
     pub fn follower(&self, handle: Handle) -> Option<&Follower> {
         self.clips.follower(handle)
     }
 
     /// Slots currently reserved by clips, watches, drags, recognizers and forms.
     pub fn capacity(&self) -> usize {
-        self.clips.capacity()
-            + self.watches.capacity()
-            + self.drags.capacity()
-            + self.recognizers.capacity()
-            + self.forms.capacity()
+        #[cfg_attr(
+            not(any(feature = "scroll", feature = "tween", feature = "form")),
+            allow(unused_mut)
+        )]
+        let mut slots = 0;
+        #[cfg(feature = "tween")]
+        {
+            slots += self.clips.capacity();
+        }
+        #[cfg(feature = "scroll")]
+        {
+            slots += self.watches.capacity();
+        }
+        #[cfg(feature = "drag")]
+        {
+            slots += self.drags.capacity() + self.recognizers.capacity();
+        }
+        #[cfg(feature = "form")]
+        {
+            slots += self.forms.capacity();
+        }
+        slots
     }
 
     /// A parsed path by handle.
+    #[cfg(feature = "form")]
     pub fn path(&self, handle: Handle) -> Option<&Path> {
         self.forms.path(handle)
     }
 
     /// A form by handle.
+    #[cfg(feature = "form")]
     pub fn form(&self, handle: Handle) -> Option<&Form> {
         self.forms.get(handle)
     }
 
     /// The current points of a form as `x, y` pairs, empty if unknown.
+    #[cfg(feature = "form")]
     pub fn points(&self, handle: Handle) -> &[f64] {
         self.forms.get(handle).map_or(&[], Form::points)
     }
 
     /// The current text of a form, empty if unknown.
+    #[cfg(feature = "form")]
     pub fn text(&self, handle: Handle) -> &str {
         self.forms.get(handle).map_or("", Form::text)
     }
@@ -544,12 +743,28 @@ impl World {
 
     /// Whether anything still moves. When `false` the host may stop requesting frames.
     pub fn needs_frame(&self) -> bool {
-        self.drags.needs_frame()
-            || self.recognizers.needs_frame()
-            || self.scroll.needs_frame()
-            || self.watches.needs_frame(&self.scroll)
-            || (self.clips.running() && self.tempo.flowing())
-            || self.forms.stale(&self.lanes)
+        #[cfg_attr(
+            not(any(feature = "scroll", feature = "tween", feature = "form")),
+            allow(unused_mut)
+        )]
+        let mut busy = false;
+        #[cfg(feature = "drag")]
+        {
+            busy = busy || self.drags.needs_frame() || self.recognizers.needs_frame();
+        }
+        #[cfg(feature = "scroll")]
+        {
+            busy = busy || self.scroll.needs_frame() || self.watches.needs_frame(&self.scroll);
+        }
+        #[cfg(feature = "tween")]
+        {
+            busy = busy || (self.clips.running() && self.tempo.flowing());
+        }
+        #[cfg(feature = "form")]
+        {
+            busy = busy || self.forms.stale(&self.lanes);
+        }
+        busy
     }
 }
 
@@ -557,105 +772,201 @@ impl World {
 ///
 /// A line names its command in `"command"` with the same `area.verb` as [`Command::name`],
 /// for example `{"command":"scroll.to","value":1000}`. Handles travel as decimal strings.
+#[cfg(feature = "remote")]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Remote;
 
+#[cfg(feature = "remote")]
 impl Remote {
+    /// The number of entries in [`Remote::NAMES`] for the enabled features.
+    pub const COUNT: usize = 13
+        + if cfg!(feature = "scroll") { 33 } else { 0 }
+        + if cfg!(feature = "tween") { 28 } else { 0 }
+        + if cfg!(feature = "drag") { 18 } else { 0 }
+        + if cfg!(feature = "form") { 9 } else { 0 };
     /// Every `"command"` a line can carry.
-    pub const NAMES: [&'static str; 101] = [
+    pub const NAMES: [&'static str; Self::COUNT] = [
+        #[cfg(feature = "scroll")]
         "anchor.go",
+        #[cfg(feature = "tween")]
         "clip.add",
+        #[cfg(feature = "tween")]
         "clip.cancel",
+        #[cfg(feature = "tween")]
         "clip.complete",
+        #[cfg(feature = "tween")]
         "clip.create",
+        #[cfg(feature = "tween")]
         "clip.label",
+        #[cfg(feature = "tween")]
         "clip.marker",
+        #[cfg(feature = "tween")]
         "clip.open",
+        #[cfg(feature = "tween")]
         "clip.pause",
+        #[cfg(feature = "tween")]
         "clip.play",
+        #[cfg(feature = "tween")]
         "clip.rate",
+        #[cfg(feature = "tween")]
         "clip.refresh",
+        #[cfg(feature = "tween")]
         "clip.remove",
+        #[cfg(feature = "tween")]
         "clip.restart",
+        #[cfg(feature = "tween")]
         "clip.resume",
+        #[cfg(feature = "tween")]
         "clip.reverse",
+        #[cfg(feature = "tween")]
         "clip.revert",
+        #[cfg(feature = "tween")]
         "clip.seal",
+        #[cfg(feature = "tween")]
         "clip.seek",
+        #[cfg(feature = "tween")]
         "clip.stretch",
+        #[cfg(feature = "drag")]
         "drag.add",
+        #[cfg(feature = "drag")]
         "drag.bounds",
+        #[cfg(feature = "drag")]
         "drag.cancel",
+        #[cfg(feature = "drag")]
         "drag.down",
+        #[cfg(feature = "drag")]
         "drag.enable",
+        #[cfg(feature = "drag")]
         "drag.in_view",
+        #[cfg(feature = "drag")]
         "drag.move",
+        #[cfg(feature = "drag")]
         "drag.remove",
+        #[cfg(feature = "drag")]
         "drag.reset",
+        #[cfg(feature = "drag")]
         "drag.set",
+        #[cfg(feature = "drag")]
         "drag.stop",
+        #[cfg(feature = "drag")]
         "drag.up",
+        #[cfg(feature = "tween")]
         "follow.motion",
+        #[cfg(feature = "tween")]
         "follow.remove",
+        #[cfg(feature = "tween")]
         "follow.set",
+        #[cfg(feature = "form")]
         "form.flip",
+        #[cfg(feature = "form")]
         "form.lines",
+        #[cfg(feature = "form")]
         "form.morph",
+        #[cfg(feature = "form")]
         "form.remove",
+        #[cfg(feature = "form")]
         "form.scramble",
+        #[cfg(feature = "form")]
         "form.stroke",
+        #[cfg(feature = "form")]
         "form.trail",
+        #[cfg(feature = "drag")]
         "gesture.add",
+        #[cfg(feature = "drag")]
         "gesture.cancel",
+        #[cfg(feature = "drag")]
         "gesture.down",
+        #[cfg(feature = "drag")]
         "gesture.move",
+        #[cfg(feature = "drag")]
         "gesture.remove",
+        #[cfg(feature = "drag")]
         "gesture.up",
+        #[cfg(feature = "tween")]
         "group.pause",
+        #[cfg(feature = "tween")]
         "group.remove",
+        #[cfg(feature = "tween")]
         "group.resume",
+        #[cfg(feature = "tween")]
         "group.revert",
         "lane.add",
         "lane.precision",
         "lane.remove",
         "lane.remove_many",
         "lane.set",
+        #[cfg(feature = "scroll")]
         "link.click",
+        #[cfg(feature = "scroll")]
         "motion.reduce",
+        #[cfg(feature = "scroll")]
         "nested.detach",
+        #[cfg(feature = "scroll")]
         "overflow.set",
+        #[cfg(feature = "form")]
         "path.add",
+        #[cfg(feature = "form")]
         "path.remove",
+        #[cfg(feature = "scroll")]
         "pointer.down",
+        #[cfg(feature = "scroll")]
         "scroll.input",
+        #[cfg(feature = "scroll")]
         "scroll.lock",
+        #[cfg(feature = "scroll")]
         "scroll.measure",
+        #[cfg(feature = "scroll")]
         "scroll.native",
+        #[cfg(feature = "scroll")]
         "scroll.reset",
+        #[cfg(feature = "scroll")]
         "scroll.resize",
+        #[cfg(feature = "scroll")]
         "scroll.shown",
+        #[cfg(feature = "scroll")]
         "scroll.start",
+        #[cfg(feature = "scroll")]
         "scroll.stop",
+        #[cfg(feature = "scroll")]
         "scroll.to",
+        #[cfg(feature = "scroll")]
         "scroll.unlock",
+        #[cfg(feature = "scroll")]
         "scroll.viewport",
+        #[cfg(feature = "scroll")]
         "selection.set",
+        #[cfg(feature = "scroll")]
         "snap.add",
+        #[cfg(feature = "scroll")]
         "snap.element",
+        #[cfg(feature = "scroll")]
         "snap.go",
+        #[cfg(feature = "scroll")]
         "snap.init",
+        #[cfg(feature = "scroll")]
         "snap.next",
+        #[cfg(feature = "scroll")]
         "snap.previous",
+        #[cfg(feature = "scroll")]
         "snap.remove",
+        #[cfg(feature = "scroll")]
         "snap.start",
+        #[cfg(feature = "scroll")]
         "snap.stop",
+        #[cfg(feature = "scroll")]
         "snap.update",
+        #[cfg(feature = "tween")]
         "state.define",
+        #[cfg(feature = "tween")]
         "state.go",
         "trace.set",
+        #[cfg(feature = "scroll")]
         "watch.add",
+        #[cfg(feature = "scroll")]
         "watch.link",
+        #[cfg(feature = "scroll")]
         "watch.remove",
+        #[cfg(feature = "scroll")]
         "watch.update",
         "world.fps",
         "world.frame",
@@ -687,31 +998,36 @@ impl Remote {
     /// A snapshot as one JSON line: clock, whether frames are still needed, root scroll, lane
     /// values, changed lanes and every event since the last read. Reading drains the events.
     pub fn read(world: &mut World) -> String {
-        let root = world.root();
-        let scroll = Json::Object(vec![
-            ("value".into(), Json::Number(root.scroll())),
-            ("target".into(), Json::Number(root.target())),
-            ("limit".into(), Json::Number(root.limit())),
-        ]);
         let mut fields = vec![
             ("clock_ms".into(), Json::Number(world.clock().ms())),
             ("needs_frame".into(), Json::Bool(world.needs_frame())),
-            ("scroll".into(), scroll),
-            (
-                "values".into(),
-                Json::List(world.values().iter().copied().map(Json::Number).collect()),
-            ),
-            (
-                "changed".into(),
-                Json::List(
-                    world
-                        .changed()
-                        .iter()
-                        .map(|&index| Json::Number(f64::from(index)))
-                        .collect(),
-                ),
-            ),
         ];
+        #[cfg(feature = "scroll")]
+        {
+            let root = world.root();
+            fields.push((
+                "scroll".into(),
+                Json::Object(vec![
+                    ("value".into(), Json::Number(root.scroll())),
+                    ("target".into(), Json::Number(root.target())),
+                    ("limit".into(), Json::Number(root.limit())),
+                ]),
+            ));
+        }
+        fields.push((
+            "values".into(),
+            Json::List(world.values().iter().copied().map(Json::Number).collect()),
+        ));
+        fields.push((
+            "changed".into(),
+            Json::List(
+                world
+                    .changed()
+                    .iter()
+                    .map(|&index| Json::Number(f64::from(index)))
+                    .collect(),
+            ),
+        ));
         let events = world.drain().map(Self::event).collect();
         fields.push(("events".into(), Json::List(events)));
         Json::Object(fields).written()
@@ -719,9 +1035,12 @@ impl Remote {
 
     fn event(event: Event) -> Json {
         let text = |value: &str| Json::Text(value.into());
+        #[cfg(any(feature = "scroll", feature = "tween"))]
         let handle = |handle: Handle| Json::Text(handle.raw().to_string());
+        #[cfg(feature = "drag")]
         let pair = |pair: [f64; 2]| Json::List(vec![Json::Number(pair[0]), Json::Number(pair[1])]);
         let (area, signal, mut fields): (&str, &str, Vec<(&str, Json)>) = match event {
+            #[cfg(feature = "scroll")]
             Event::Scroll(ScrollEvent { source, signal }) => {
                 let mut fields = vec![(
                     "source",
@@ -810,6 +1129,7 @@ impl Remote {
                 };
                 ("scroll", name, fields)
             }
+            #[cfg(feature = "tween")]
             Event::Clip(ClipEvent { clip, signal }) => {
                 let mut fields = vec![("clip", handle(clip))];
                 let name = match signal {
@@ -828,6 +1148,7 @@ impl Remote {
                 };
                 ("clip", name, fields)
             }
+            #[cfg(feature = "scroll")]
             Event::Watch(WatchEvent { watch, signal }) => {
                 let mut fields = vec![("watch", handle(watch))];
                 let name = match signal {
@@ -848,6 +1169,7 @@ impl Remote {
                 };
                 ("watch", name, fields)
             }
+            #[cfg(feature = "drag")]
             Event::Drag(DragEvent { drag, signal }) => {
                 let mut fields = vec![("drag", handle(drag))];
                 let name = match signal {
@@ -871,6 +1193,7 @@ impl Remote {
                 };
                 ("drag", name, fields)
             }
+            #[cfg(feature = "drag")]
             Event::Recognizer(RecognizerEvent { recognizer, signal }) => {
                 let mut fields = vec![("gesture", handle(recognizer))];
                 let name = match signal {
@@ -940,6 +1263,7 @@ impl Remote {
             "trace.set" => {
                 Command::Trace(Self::whole(json, "capacity", Some(0), u64::MAX)? as usize)
             }
+            #[cfg(feature = "scroll")]
             "scroll.to" => {
                 let request = Request {
                     offset: Self::number_or(json, "offset", 0.0)?,
@@ -950,6 +1274,7 @@ impl Remote {
                 };
                 ScrollCommand::ScrollTo(Self::scope(json)?, Self::target(json)?, request).into()
             }
+            #[cfg(feature = "scroll")]
             "scroll.resize" => ScrollCommand::Resize(
                 Self::scope(json)?,
                 Dimensions::new(
@@ -960,14 +1285,20 @@ impl Remote {
                 ),
             )
             .into(),
+            #[cfg(feature = "scroll")]
             "scroll.viewport" => {
                 ScrollCommand::Viewport(Self::number(json, "width")?, Self::number(json, "height")?)
                     .into()
             }
+            #[cfg(feature = "scroll")]
             "scroll.start" => ScrollCommand::Start(Self::scope(json)?).into(),
+            #[cfg(feature = "scroll")]
             "scroll.stop" => ScrollCommand::Stop(Self::scope(json)?).into(),
+            #[cfg(feature = "scroll")]
             "scroll.reset" => ScrollCommand::Reset(Self::scope(json)?).into(),
+            #[cfg(feature = "scroll")]
             "scroll.lock" => ScrollCommand::Lock(Self::scope(json)?).into(),
+            #[cfg(feature = "scroll")]
             "scroll.unlock" => ScrollCommand::Unlock(Self::scope(json)?).into(),
             "lane.add" => {
                 let kind = Self::kind(json)?;
@@ -990,55 +1321,84 @@ impl Remote {
                 Some(_) => Some(Self::whole(json, "decimals", None, u64::from(u8::MAX))? as u8),
             })
             .into(),
+            #[cfg(feature = "tween")]
             "clip.create" => return Self::create(world, json),
+            #[cfg(feature = "tween")]
             "clip.play" => ClipCommand::Play(Self::handle(json, "clip")?).into(),
+            #[cfg(feature = "tween")]
             "clip.pause" => ClipCommand::Pause(Self::handle(json, "clip")?).into(),
+            #[cfg(feature = "tween")]
             "clip.resume" => ClipCommand::Resume(Self::handle(json, "clip")?).into(),
+            #[cfg(feature = "tween")]
             "clip.restart" => ClipCommand::Restart(Self::handle(json, "clip")?).into(),
+            #[cfg(feature = "tween")]
             "clip.reverse" => ClipCommand::Reverse(Self::handle(json, "clip")?).into(),
+            #[cfg(feature = "tween")]
             "clip.seek" => {
                 ClipCommand::Seek(Self::handle(json, "clip")?, Self::number(json, "time")?).into()
             }
+            #[cfg(feature = "tween")]
             "clip.rate" => {
                 ClipCommand::Rate(Self::handle(json, "clip")?, Self::number(json, "value")?).into()
             }
+            #[cfg(feature = "tween")]
             "clip.stretch" => {
                 ClipCommand::Stretch(Self::handle(json, "clip")?, Self::number(json, "duration")?)
                     .into()
             }
+            #[cfg(feature = "tween")]
             "clip.refresh" => ClipCommand::Refresh(Self::handle(json, "clip")?).into(),
+            #[cfg(feature = "tween")]
             "clip.complete" => ClipCommand::Complete(Self::handle(json, "clip")?).into(),
+            #[cfg(feature = "tween")]
             "clip.cancel" => ClipCommand::Cancel(Self::handle(json, "clip")?).into(),
+            #[cfg(feature = "tween")]
             "clip.revert" => ClipCommand::Revert(Self::handle(json, "clip")?).into(),
+            #[cfg(feature = "tween")]
             "clip.remove" => ClipCommand::Remove(Self::handle(json, "clip")?).into(),
+            #[cfg(feature = "tween")]
             "group.pause" => Command::Group(GroupCommand::Pause(Self::group(json)?)),
+            #[cfg(feature = "tween")]
             "group.resume" => Command::Group(GroupCommand::Resume(Self::group(json)?)),
+            #[cfg(feature = "tween")]
             "group.revert" => Command::Group(GroupCommand::Revert(Self::group(json)?)),
+            #[cfg(feature = "tween")]
             "group.remove" => Command::Group(GroupCommand::Remove(Self::group(json)?)),
+            #[cfg(feature = "tween")]
             "follow.remove" => {
                 Command::Follow(FollowCommand::Remove(Self::handle(json, "follower")?))
             }
+            #[cfg(feature = "scroll")]
             "watch.remove" => Command::Watch(WatchCommand::Remove(Self::handle(json, "watch")?)),
+            #[cfg(feature = "drag")]
             "drag.remove" => Command::Drag(DragCommand::Remove(Self::handle(json, "drag")?)),
+            #[cfg(feature = "drag")]
             "gesture.remove" => {
                 Command::Recognizer(RecognizerCommand::Remove(Self::handle(json, "gesture")?))
             }
+            #[cfg(feature = "form")]
             "form.remove" => Command::Form(FormCommand::Remove(Self::handle(json, "form")?)),
+            #[cfg(feature = "scroll")]
             "scroll.input" => {
                 let input = Self::input(json)?;
                 let layers = Self::layers(json)?;
                 return Self::dispatch(world, name, ScrollCommand::Input(input, &layers).into());
             }
+            #[cfg(feature = "scroll")]
             "scroll.native" => {
                 ScrollCommand::NativeScroll(Self::scope(json)?, Self::number(json, "value")?).into()
             }
+            #[cfg(feature = "scroll")]
             "scroll.shown" => {
                 ScrollCommand::Shown(Self::scope(json)?, Self::number(json, "value")?).into()
             }
+            #[cfg(feature = "scroll")]
             "scroll.measure" => {
                 ScrollCommand::Measure(Self::scope(json)?, Self::dimensions(json)?).into()
             }
+            #[cfg(feature = "scroll")]
             "motion.reduce" => ScrollCommand::ReducedMotion(Self::flag(json, "value")?).into(),
+            #[cfg(feature = "scroll")]
             "selection.set" => ScrollCommand::Selection(match json.get("selection") {
                 None | Some(Json::Null) => None,
                 Some(selection) => Some(Selection {
@@ -1049,12 +1409,15 @@ impl Remote {
                 }),
             })
             .into(),
+            #[cfg(feature = "scroll")]
             "overflow.set" => ScrollCommand::Overflow(Self::flag(json, "value")?).into(),
+            #[cfg(feature = "scroll")]
             "pointer.down" => {
                 let button = Self::whole(json, "button", Some(0), u64::from(u16::MAX))? as u16;
                 let layers = Self::layers(json)?;
                 return Self::dispatch(world, name, ScrollCommand::Pointer(button, &layers).into());
             }
+            #[cfg(feature = "scroll")]
             "link.click" => {
                 let current = json
                     .get("current")
@@ -1063,12 +1426,17 @@ impl Remote {
                 let links = Self::texts(json, "links")?;
                 return Self::dispatch(world, name, ScrollCommand::Click(current, &links).into());
             }
+            #[cfg(feature = "scroll")]
             "anchor.go" => ScrollCommand::Anchor(Self::target(json)?).into(),
+            #[cfg(feature = "scroll")]
             "nested.detach" => {
                 ScrollCommand::Detach(Self::whole(json, "nested", None, u64::MAX)?).into()
             }
+            #[cfg(feature = "scroll")]
             "snap.init" => ScrollCommand::SnapInit(Self::snap(json)?).into(),
+            #[cfg(feature = "scroll")]
             "snap.add" => ScrollCommand::SnapAdd(Self::number(json, "value")?).into(),
+            #[cfg(feature = "scroll")]
             "snap.element" => {
                 let rect = Self::rect(json)?;
                 let aligns = Self::aligns(json)?;
@@ -1078,20 +1446,29 @@ impl Remote {
                     ScrollCommand::SnapAddElement(rect, &aligns).into(),
                 );
             }
+            #[cfg(feature = "scroll")]
             "snap.update" => {
                 ScrollCommand::SnapUpdate(Self::index(json, "id")?, Self::rect(json)?).into()
             }
+            #[cfg(feature = "scroll")]
             "snap.remove" => ScrollCommand::SnapRemove(Self::index(json, "id")?).into(),
+            #[cfg(feature = "scroll")]
             "snap.go" => ScrollCommand::SnapGoTo(Self::signed(json, "index")?).into(),
+            #[cfg(feature = "scroll")]
             "snap.next" => ScrollCommand::SnapNext.into(),
+            #[cfg(feature = "scroll")]
             "snap.previous" => ScrollCommand::SnapPrevious.into(),
+            #[cfg(feature = "scroll")]
             "snap.start" => ScrollCommand::SnapStart.into(),
+            #[cfg(feature = "scroll")]
             "snap.stop" => ScrollCommand::SnapStop.into(),
             "lane.remove_many" => {
                 let lanes = Self::handles(json, "lanes")?;
                 return Self::dispatch(world, name, LaneCommand::RemoveMany(&lanes).into());
             }
+            #[cfg(feature = "tween")]
             "clip.open" => ClipCommand::Open(Self::playback(json)?).into(),
+            #[cfg(feature = "tween")]
             "clip.add" => {
                 let clip = Self::handle(json, "clip")?;
                 let position = Self::position(json)?;
@@ -1118,29 +1495,35 @@ impl Remote {
                     (Some(_), Some(_)) => Err((Self::BAD_FIELD, Some("sync"))),
                 };
             }
+            #[cfg(feature = "tween")]
             "clip.label" => ClipCommand::Label(
                 Self::handle(json, "clip")?,
                 Self::index(json, "label")?,
                 Self::position(json)?,
             )
             .into(),
+            #[cfg(feature = "tween")]
             "clip.marker" => ClipCommand::Marker(
                 Self::handle(json, "clip")?,
                 Self::index(json, "marker")?,
                 Self::position(json)?,
             )
             .into(),
+            #[cfg(feature = "tween")]
             "clip.seal" => ClipCommand::Seal(Self::handle(json, "clip")?).into(),
+            #[cfg(feature = "tween")]
             "follow.motion" => Command::Follow(FollowCommand::Motion {
                 lane: Self::handle(json, "lane")?,
                 channel: Self::whole(json, "channel", Some(0), u64::from(u8::MAX))? as u8,
                 motion: Self::motion(json)?,
                 group: Self::whole(json, "group", Some(0), u64::from(u32::MAX))? as u32,
             }),
+            #[cfg(feature = "tween")]
             "follow.set" => Command::Follow(FollowCommand::Set(
                 Self::handle(json, "follower")?,
                 Self::number(json, "value")?,
             )),
+            #[cfg(feature = "tween")]
             "state.define" => {
                 let state = Self::index(json, "state")?;
                 let targets = json
@@ -1162,33 +1545,41 @@ impl Remote {
                     Command::Follow(FollowCommand::Define(state, &targets)),
                 );
             }
+            #[cfg(feature = "tween")]
             "state.go" => Command::Follow(FollowCommand::Go(Self::index(json, "state")?)),
+            #[cfg(feature = "scroll")]
             "watch.add" => {
                 let spec = Self::watch(json)?;
                 return Self::dispatch(world, name, Command::Watch(WatchCommand::Add(&spec)));
             }
+            #[cfg(feature = "scroll")]
             "watch.update" => Command::Watch(WatchCommand::Update(
                 Self::handle(json, "watch")?,
                 Self::number(json, "start")?,
                 Self::number(json, "size")?,
             )),
+            #[cfg(feature = "scroll")]
             "watch.link" => Command::Watch(WatchCommand::Link(
                 Self::handle(json, "watch")?,
                 Self::link(json)?,
             )),
+            #[cfg(feature = "drag")]
             "drag.add" => {
                 let points = [Self::points(json, "snap_x")?, Self::points(json, "snap_y")?];
                 let spec = Self::drag(json, &points)?;
                 return Self::dispatch(world, name, Command::Drag(DragCommand::Add(&spec)));
             }
+            #[cfg(feature = "drag")]
             "drag.bounds" => Command::Drag(DragCommand::Bounds(
                 Self::handle(json, "drag")?,
                 Self::bounds(json, "bounds")?,
             )),
+            #[cfg(feature = "drag")]
             "drag.down" => Command::Drag(DragCommand::Down(
                 Self::handle(json, "drag")?,
                 Self::contact(json)?,
             )),
+            #[cfg(feature = "drag")]
             "drag.move" => {
                 let drag = Self::handle(json, "drag")?;
                 let contact = Self::contact(json)?;
@@ -1199,25 +1590,33 @@ impl Remote {
                     Command::Drag(DragCommand::Move(drag, contact, &layers)),
                 );
             }
+            #[cfg(feature = "drag")]
             "drag.up" => Command::Drag(DragCommand::Up(
                 Self::handle(json, "drag")?,
                 Self::contact(json)?,
             )),
+            #[cfg(feature = "drag")]
             "drag.cancel" => Command::Drag(DragCommand::Cancel(Self::handle(json, "drag")?)),
+            #[cfg(feature = "drag")]
             "drag.enable" => Command::Drag(DragCommand::Enable(
                 Self::handle(json, "drag")?,
                 Self::flag(json, "value")?,
             )),
+            #[cfg(feature = "drag")]
             "drag.set" => Command::Drag(DragCommand::Set(
                 Self::handle(json, "drag")?,
                 [Self::optional(json, "x")?, Self::optional(json, "y")?],
             )),
+            #[cfg(feature = "drag")]
             "drag.stop" => Command::Drag(DragCommand::Stop(Self::handle(json, "drag")?)),
+            #[cfg(feature = "drag")]
             "drag.reset" => Command::Drag(DragCommand::Reset(Self::handle(json, "drag")?)),
+            #[cfg(feature = "drag")]
             "drag.in_view" => Command::Drag(DragCommand::InView(
                 Self::handle(json, "drag")?,
                 Self::bounds(json, "bounds")?.ok_or((Self::BAD_FIELD, Some("bounds")))?,
             )),
+            #[cfg(feature = "drag")]
             "gesture.add" => {
                 let standard = RecognizerSpec::default();
                 Command::Recognizer(RecognizerCommand::Add(RecognizerSpec {
@@ -1232,21 +1631,26 @@ impl Remote {
                     group: Self::whole(json, "group", Some(0), u64::from(u32::MAX))? as u32,
                 }))
             }
+            #[cfg(feature = "drag")]
             "gesture.down" => Command::Recognizer(RecognizerCommand::Down(
                 Self::handle(json, "gesture")?,
                 Self::contact(json)?,
             )),
+            #[cfg(feature = "drag")]
             "gesture.move" => Command::Recognizer(RecognizerCommand::Move(
                 Self::handle(json, "gesture")?,
                 Self::contact(json)?,
             )),
+            #[cfg(feature = "drag")]
             "gesture.up" => Command::Recognizer(RecognizerCommand::Up(
                 Self::handle(json, "gesture")?,
                 Self::contact(json)?,
             )),
+            #[cfg(feature = "drag")]
             "gesture.cancel" => {
                 Command::Recognizer(RecognizerCommand::Cancel(Self::handle(json, "gesture")?))
             }
+            #[cfg(feature = "form")]
             "path.add" => {
                 let text = json
                     .get("d")
@@ -1257,7 +1661,9 @@ impl Remote {
                     Self::number_or(json, "tolerance", Path::TOLERANCE)?,
                 ))
             }
+            #[cfg(feature = "form")]
             "path.remove" => Command::Form(FormCommand::Discard(Self::handle(json, "path")?)),
+            #[cfg(feature = "form")]
             "form.trail" => Command::Form(FormCommand::Trail(
                 TrailSpec::new(
                     Self::handle(json, "path")?,
@@ -1266,6 +1672,7 @@ impl Remote {
                 )
                 .shifted(Self::number_or(json, "offset", 0.0)?),
             )),
+            #[cfg(feature = "form")]
             "form.morph" => Command::Form(FormCommand::Morph(
                 MorphSpec::new(
                     Self::handle(json, "from")?,
@@ -1279,6 +1686,7 @@ impl Remote {
                     u64::MAX,
                 )? as usize),
             )),
+            #[cfg(feature = "form")]
             "form.stroke" => {
                 let mut spec = StrokeSpec::new(
                     Self::number(json, "length")?,
@@ -1293,6 +1701,7 @@ impl Remote {
                 }
                 Command::Form(FormCommand::Stroke(spec))
             }
+            #[cfg(feature = "form")]
             "form.scramble" => {
                 let word = |key: &'static str| {
                     json.get(key)
@@ -1323,10 +1732,12 @@ impl Remote {
                 }
                 return Self::dispatch(world, name, Command::Form(FormCommand::Scramble(&spec)));
             }
+            #[cfg(feature = "form")]
             "form.lines" => {
                 let blocks = Self::blocks(json)?;
                 return Self::dispatch(world, name, Command::Form(FormCommand::Lines(&blocks)));
             }
+            #[cfg(feature = "form")]
             "form.flip" => {
                 let before = Self::nodes(json, "before")?;
                 let after = Self::nodes(json, "after")?;
@@ -1353,12 +1764,14 @@ impl Remote {
         }
     }
 
+    #[cfg(feature = "tween")]
     fn create(world: &mut World, json: &Json) -> Result<Reply, (Invalid, Option<&'static str>)> {
         Self::spec(json, |spec| {
             Self::dispatch(world, "clip.create", ClipCommand::Create(spec).into())
         })
     }
 
+    #[cfg(feature = "tween")]
     fn spec(
         json: &Json,
         then: impl FnOnce(&ClipSpec<'_>) -> Result<Reply, (Invalid, Option<&'static str>)>,
@@ -1398,6 +1811,7 @@ impl Remote {
         })
     }
 
+    #[cfg(feature = "tween")]
     fn playback(json: &Json) -> Result<Playback, (Invalid, Option<&'static str>)> {
         let standard = Playback::default();
         Ok(Playback {
@@ -1424,6 +1838,7 @@ impl Remote {
         })
     }
 
+    #[cfg(feature = "tween")]
     fn position(json: &Json) -> Result<Position, (Invalid, Option<&'static str>)> {
         if let Some(at) = Self::optional(json, "at")? {
             return Ok(Position::At(at));
@@ -1448,6 +1863,7 @@ impl Remote {
         }
     }
 
+    #[cfg(feature = "scroll")]
     fn input(json: &Json) -> Result<Input, (Invalid, Option<&'static str>)> {
         match json.get("kind").and_then(Json::text) {
             Some("wheel") => Ok(Input::Wheel {
@@ -1475,6 +1891,7 @@ impl Remote {
         }
     }
 
+    #[cfg(feature = "scroll")]
     fn layers(json: &Json) -> Result<Vec<Layer>, (Invalid, Option<&'static str>)> {
         let items = match json.get("layers") {
             None | Some(Json::Null) => return Ok(Vec::new()),
@@ -1497,6 +1914,7 @@ impl Remote {
             .collect()
     }
 
+    #[cfg(feature = "scroll")]
     fn dimensions(json: &Json) -> Result<Dimensions, (Invalid, Option<&'static str>)> {
         Ok(Dimensions::new(
             Self::number(json, "width")?,
@@ -1506,6 +1924,7 @@ impl Remote {
         ))
     }
 
+    #[cfg(feature = "scroll")]
     fn texts<'j>(
         json: &'j Json,
         key: &'static str,
@@ -1519,6 +1938,7 @@ impl Remote {
         }
     }
 
+    #[cfg(feature = "scroll")]
     fn rect(json: &Json) -> Result<SnapRect, (Invalid, Option<&'static str>)> {
         Ok(SnapRect {
             top: Self::number(json, "top")?,
@@ -1528,6 +1948,7 @@ impl Remote {
         })
     }
 
+    #[cfg(feature = "scroll")]
     fn aligns(json: &Json) -> Result<Vec<Align>, (Invalid, Option<&'static str>)> {
         Self::texts(json, "align")?
             .into_iter()
@@ -1540,6 +1961,7 @@ impl Remote {
             .collect()
     }
 
+    #[cfg(feature = "scroll")]
     fn snap(json: &Json) -> Result<SnapOptions, (Invalid, Option<&'static str>)> {
         let standard = SnapOptions::default();
         Ok(SnapOptions {
@@ -1565,6 +1987,7 @@ impl Remote {
         })
     }
 
+    #[cfg(any(feature = "scroll", feature = "tween"))]
     fn motion(json: &Json) -> Result<Motion, (Invalid, Option<&'static str>)> {
         Ok(Motion {
             lerp: Self::optional(json, "lerp")?,
@@ -1573,6 +1996,7 @@ impl Remote {
         })
     }
 
+    #[cfg(feature = "drag")]
     fn contact(json: &Json) -> Result<Contact, (Invalid, Option<&'static str>)> {
         Ok(Contact {
             pointer: Self::whole(json, "pointer", Some(0), u64::from(u32::MAX))? as u32,
@@ -1587,6 +2011,7 @@ impl Remote {
         })
     }
 
+    #[cfg(feature = "drag")]
     fn pair(json: &Json, key: &'static str) -> Result<[f64; 2], (Invalid, Option<&'static str>)> {
         match json.get(key).and_then(Json::list) {
             Some([x, y]) => x
@@ -1598,6 +2023,7 @@ impl Remote {
         }
     }
 
+    #[cfg(feature = "drag")]
     fn bounds(
         json: &Json,
         key: &'static str,
@@ -1611,6 +2037,7 @@ impl Remote {
         }
     }
 
+    #[cfg(feature = "drag")]
     fn points(json: &Json, key: &'static str) -> Result<Vec<f64>, (Invalid, Option<&'static str>)> {
         match json.get(key) {
             Some(Json::List(items)) => items
@@ -1622,6 +2049,7 @@ impl Remote {
         }
     }
 
+    #[cfg(feature = "drag")]
     fn drag<'p>(
         json: &Json,
         points: &'p [Vec<f64>; 2],
@@ -1706,6 +2134,7 @@ impl Remote {
         })
     }
 
+    #[cfg(feature = "scroll")]
     fn watch(json: &Json) -> Result<WatchSpec, (Invalid, Option<&'static str>)> {
         let standard = WatchSpec::new(Self::number(json, "start")?, Self::number(json, "size")?);
         Ok(WatchSpec {
@@ -1728,6 +2157,7 @@ impl Remote {
         })
     }
 
+    #[cfg(feature = "scroll")]
     fn edge(
         json: &Json,
         key: &'static str,
@@ -1742,6 +2172,7 @@ impl Remote {
         }
     }
 
+    #[cfg(feature = "scroll")]
     fn mark(value: Option<&Json>) -> Option<Mark> {
         let value = value?;
         let side = |value: &Json| match value {
@@ -1775,6 +2206,7 @@ impl Remote {
         }
     }
 
+    #[cfg(feature = "scroll")]
     fn link(json: &Json) -> Result<Option<Link>, (Invalid, Option<&'static str>)> {
         let Some(link) = json.get("link").filter(|link| **link != Json::Null) else {
             return Ok(None);
@@ -1812,6 +2244,7 @@ impl Remote {
         Ok(Some(Link::Cues(clip, chosen)))
     }
 
+    #[cfg(feature = "form")]
     fn feed(json: &Json, key: &'static str) -> Result<Feed, (Invalid, Option<&'static str>)> {
         match json.get(key) {
             Some(Json::Number(fixed)) => Ok(Feed::Fixed(*fixed)),
@@ -1823,6 +2256,7 @@ impl Remote {
         }
     }
 
+    #[cfg(feature = "form")]
     fn blocks(json: &Json) -> Result<Vec<Block>, (Invalid, Option<&'static str>)> {
         json.get("blocks")
             .and_then(Json::list)
@@ -1832,6 +2266,7 @@ impl Remote {
             .collect()
     }
 
+    #[cfg(feature = "form")]
     fn block(json: &Json) -> Result<Block, (Invalid, Option<&'static str>)> {
         Ok(Block {
             x: Self::number(json, "x")?,
@@ -1841,6 +2276,7 @@ impl Remote {
         })
     }
 
+    #[cfg(feature = "form")]
     fn nodes(json: &Json, key: &'static str) -> Result<Vec<Node>, (Invalid, Option<&'static str>)> {
         json.get(key)
             .and_then(Json::list)
@@ -1863,6 +2299,7 @@ impl Remote {
         Ok(Self::whole(json, key, None, u64::from(u32::MAX))? as u32)
     }
 
+    #[cfg(feature = "scroll")]
     fn signed(json: &Json, key: &'static str) -> Result<i64, (Invalid, Option<&'static str>)> {
         Self::optional(json, key)?
             .filter(|number| number.fract() == 0.0 && number.abs() <= Self::EXACT)
@@ -1870,6 +2307,7 @@ impl Remote {
             .ok_or((Self::BAD_FIELD, Some(key)))
     }
 
+    #[cfg(feature = "tween")]
     fn keys(track: &Json) -> Result<Vec<Key>, (Invalid, Option<&'static str>)> {
         match track.get("keys") {
             None => Ok(vec![Self::key(track)?]),
@@ -1878,6 +2316,7 @@ impl Remote {
         }
     }
 
+    #[cfg(feature = "tween")]
     fn key(item: &Json) -> Result<Key, (Invalid, Option<&'static str>)> {
         let mut key = Key::to(Self::number(item, "to")?);
         if let Some(from) = Self::optional(item, "from")? {
@@ -1895,6 +2334,7 @@ impl Remote {
         Ok(key)
     }
 
+    #[cfg(any(feature = "scroll", feature = "tween"))]
     fn easing(json: &Json) -> Result<Option<Easing>, (Invalid, Option<&'static str>)> {
         match json.get("easing") {
             None | Some(Json::Null) => Ok(None),
@@ -1940,6 +2380,7 @@ impl Remote {
         Ok(values)
     }
 
+    #[cfg(feature = "scroll")]
     fn scope(json: &Json) -> Result<Scope, (Invalid, Option<&'static str>)> {
         Ok(match json.get("nested") {
             None | Some(Json::Null) => Scope::Root,
@@ -1947,6 +2388,7 @@ impl Remote {
         })
     }
 
+    #[cfg(feature = "scroll")]
     fn target(json: &Json) -> Result<Target, (Invalid, Option<&'static str>)> {
         match json.get("value") {
             Some(Json::Number(number)) => Ok(Target::Value(*number)),

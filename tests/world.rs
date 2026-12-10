@@ -7262,6 +7262,12 @@ mod tests {
     }
 
     #[test]
+    fn script_names_cover_every_area_with_all_features() {
+        assert_eq!(Remote::COUNT, Remote::NAMES.len());
+        assert_eq!(Remote::COUNT, 101);
+    }
+
+    #[test]
     fn every_script_name_reaches_its_own_command() {
         let mut broken = Vec::new();
         for name in Remote::NAMES {
