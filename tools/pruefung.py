@@ -242,7 +242,15 @@ class SizeCheck(Check):
     TARGET = "wasm32-unknown-unknown"
     ARTIFACT = Path("wasm32-unknown-unknown") / "wasm" / "ruanim_web.wasm"
     MARGIN = 0.05
-    PATTERN = re.compile(r"([0-9][0-9,]*) bytes \([0-9.]+ KB\) with `--profile wasm`")
+    FULL = "`--profile wasm`"
+    SCROLL = "`--profile wasm --no-default-features --features scroll`"
+    GOAL = re.compile(r"scroll build is at most ([0-9][0-9,]*) bytes")
+
+    def __init__(self, name, command, label=FULL, goal=False, **options):
+        super().__init__(name, command, **options)
+        self.label = label
+        self.goal = goal
+        self.pattern = re.compile(r"([0-9][0-9,]*) bytes \([0-9.]+ KB\) with " + re.escape(label))
 
     def blocker(self, root: Path):
         sysroot = Tools.ask(["rustc", "--print", "sysroot"])
@@ -251,13 +259,21 @@ class SizeCheck(Check):
         if not (Path(sysroot) / "lib" / "rustlib" / self.TARGET).is_dir():
             return f"Ziel {self.TARGET} fehlt (rustup target add {self.TARGET})"
         if self.recorded(root) is None:
-            return "README nennt keine Größe mit `--profile wasm`"
+            return f"README nennt keine Größe mit {self.label}"
+        if self.goal and self.target(root) is None:
+            return "README nennt keine Zielgröße für den Scroll-Bau"
         return ""
 
-    def recorded(self, root: Path):
+    def read(self, root: Path, pattern):
         readme = root / "README.md"
-        found = self.PATTERN.findall(readme.read_text(errors="replace")) if readme.is_file() else []
+        found = pattern.findall(readme.read_text(errors="replace")) if readme.is_file() else []
         return int(found[0].replace(",", "")) if len(found) == 1 else None
+
+    def recorded(self, root: Path):
+        return self.read(root, self.pattern)
+
+    def target(self, root: Path):
+        return self.read(root, self.GOAL)
 
     def artifact(self, root: Path):
         target = Path(os.environ.get("CARGO_TARGET_DIR") or root / "target")
@@ -266,7 +282,7 @@ class SizeCheck(Check):
     def inspect(self, root: Path):
         recorded = self.recorded(root)
         if recorded is None:
-            return "README nennt keine Größe mit `--profile wasm`"
+            return f"README nennt keine Größe mit {self.label}"
         artifact = self.artifact(root)
         if not artifact.is_file():
             return f"WASM-Datei fehlt: {artifact}"
@@ -274,6 +290,12 @@ class SizeCheck(Check):
         limit = int(recorded * (1 + self.MARGIN))
         if size > limit:
             return f"WASM {size} Bytes über Grenze {limit} (README {recorded} plus 5 %)"
+        if self.goal:
+            target = self.target(root)
+            if target is None:
+                return "README nennt keine Zielgröße für den Scroll-Bau"
+            if size > target:
+                return f"WASM {size} Bytes über Zielgröße {target} des Scroll-Baus"
         return ""
 
 
@@ -326,6 +348,14 @@ class Catalog:
             ["cargo", "build", "--profile", "wasm", "-p", "ruanim-web", "--target", SizeCheck.TARGET],
             heavy=True,
         )
+        self.wasm_size_scroll = SizeCheck(
+            "wasm-groesse-scroll",
+            ["cargo", "build", "--profile", "wasm", "-p", "ruanim-web", "--target", SizeCheck.TARGET,
+             "--no-default-features", "--features", "scroll"],
+            label=SizeCheck.SCROLL,
+            goal=True,
+            heavy=True,
+        )
 
     def profile(self, name):
         quick = [self.format, self.clippy, self.tests, self.features]
@@ -334,7 +364,7 @@ class Catalog:
         if name == "nightly":
             return quick + [self.miri_web, self.miri, self.fuzz], False
         if name == "full":
-            return quick + [self.miri_web, self.miri, self.fuzz, self.measure, self.wasm_size], True
+            return quick + [self.miri_web, self.miri, self.fuzz, self.measure, self.wasm_size, self.wasm_size_scroll], True
         raise SystemExit(f"Unbekanntes Profil {name}: quick, nightly oder full")
 
 
