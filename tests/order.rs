@@ -224,7 +224,15 @@ impl Order {
             "FormCommand",
             "Forms",
         ],
-        &["Command", "Event", "World", "Remote"],
+        &[
+            "Command",
+            "Event",
+            "World",
+            "FieldShape",
+            "FieldSpec",
+            "CommandSpec",
+            "Remote",
+        ],
     ];
     const FORBIDDEN: [&'static str; 14] = [
         "!command.finite()",
@@ -749,6 +757,56 @@ mod tests {
             named, listed,
             "jeder Befehlsname steht genau einmal in Remote::NAMES"
         );
+    }
+
+    #[test]
+    fn order_every_command_name_has_exactly_one_field_entry() {
+        for name in ruanim::Remote::NAMES {
+            let entries = ruanim::Remote::FIELDS
+                .iter()
+                .filter(|spec| spec.name == name)
+                .count();
+            assert_eq!(
+                entries, 1,
+                "{name} braucht genau einen Eintrag in Remote::FIELDS"
+            );
+        }
+        let listed: Vec<&str> = ruanim::Remote::FIELDS
+            .iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(
+            listed,
+            ruanim::Remote::NAMES.to_vec(),
+            "Remote::FIELDS hat dieselben Namen in derselben Reihenfolge wie Remote::NAMES"
+        );
+    }
+
+    #[test]
+    fn order_field_entries_are_well_formed() {
+        use ruanim::base::Json;
+        for spec in ruanim::Remote::FIELDS {
+            let mut keys: Vec<&str> = spec.fields().map(|field| field.name).collect();
+            keys.sort_unstable();
+            let count = keys.len();
+            keys.dedup();
+            assert_eq!(keys.len(), count, "{}: Feldname doppelt", spec.name);
+            for field in spec.fields() {
+                let place = format!("{}.{}", spec.name, field.name);
+                assert_ne!(field.name, "command", "{place}");
+                let sample = Json::parse(field.sample).expect("Beispiel ist JSON");
+                assert!(field.shape.fits(&sample), "{place}: Beispiel passt nicht");
+                if field.required {
+                    assert_eq!(field.default, "", "{place}: Pflichtfeld ohne Standardwert");
+                } else {
+                    let default = Json::parse(field.default).expect("Standardwert ist JSON");
+                    assert!(
+                        default == Json::Null || field.shape.fits(&default),
+                        "{place}: Standardwert passt nicht"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

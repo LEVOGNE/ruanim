@@ -156,13 +156,22 @@ A thrown drag takes its friction and its settling spring as numbers too, for exa
 
 `Remote::NAMES` lists all commands; a test keeps it equal to the typed API.
 
+`Remote::FIELDS` holds, for every command in `Remote::NAMES`, its fields with type and default. `Remote::run` reads and checks the fields of a command through this table, so the description and the reading cannot drift apart. `Remote::describe(None)` returns the table as one JSON line, `Remote::describe(Some("scroll.to"))` the entry of one command:
+
+```text
+{"ok":true,"commands":[{"command":"world.speed","fields":[{"name":"value","type":"number","required":true,"example":1}]}]}
+```
+
+Each field has `name`, `type`, `required`, `example` and, when it may be left out, `default` (`null` means: not set). The types are `number`, `integer` (a whole number from 0, as a JSON number or a decimal string), `flag`, `text`, `handle`, `list`, `object` and `any`. `any` accepts several JSON types, for example the `value` of `scroll.to` (a number, `"start"` or `"end"`); the command checks the rest. The inner shape of `list` and `object` fields (tracks, keys, bounds, springs) is not part of the table.
+
 ## AI agents (MCP)
 
-The crate `ruanim-mcp` is a Model Context Protocol server over stdio (JSON-RPC 2.0, one message per line). It holds one world and offers four tools:
+The crate `ruanim-mcp` is a Model Context Protocol server over stdio (JSON-RPC 2.0, one message per line). It holds one world and offers five tools:
 
 | Tool | Does |
 | --- | --- |
 | `send` | runs one text command; the arguments are the command object |
+| `describe` | lists the fields, types and defaults of one command (`command`) or of all, from the same table `send` reads |
 | `frame` | advances `count` frames of 1000/60 ms and returns the state |
 | `read` | returns the state and drains the events |
 | `simulate` | runs frames until rest or until `ms` have passed, and returns sampled scroll and lane values |
@@ -222,9 +231,9 @@ requestAnimationFrame(loop);
 | `ruanim_scroll(world)` | root scroll position |
 | `ruanim_values(world)`, `ruanim_values_len(world)` | lane values as `f64`, without copying |
 
-Module size, measured on 2026-12-10: 571,129 bytes (571.1 KB) with `--profile wasm`, 296,222 bytes (296.2 KB) with `--profile wasm --no-default-features --features scroll`.
+Module size, measured on 2026-12-10: 581,362 bytes (581.4 KB) with `--profile wasm`, 301,937 bytes (301.9 KB) with `--profile wasm --no-default-features --features scroll`.
 
-`ruanim-web` passes the features `scroll`, `tween`, `drag` and `form` on to the core; all four are on by default, and `remote` is always on. The smooth-scroll build is `cargo build --profile wasm -p ruanim-web --target wasm32-unknown-unknown --no-default-features --features scroll`. The target size of the scroll build is at most 300,000 bytes.
+`ruanim-web` passes the features `scroll`, `tween`, `drag` and `form` on to the core; all four are on by default, and `remote` is always on. The smooth-scroll build is `cargo build --profile wasm -p ruanim-web --target wasm32-unknown-unknown --no-default-features --features scroll`. The target size of the scroll build is at most 310,000 bytes.
 
 ## Performance
 

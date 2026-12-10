@@ -768,6 +768,187 @@ impl World {
     }
 }
 
+/// The kind of value a [`FieldSpec`] holds.
+#[cfg(feature = "remote")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldShape {
+    /// A finite number.
+    Number,
+    /// A whole number from 0, as a JSON number or a decimal string.
+    Whole,
+    /// `true` or `false`.
+    Flag,
+    /// A string.
+    Text,
+    /// A handle, as a decimal string or a whole JSON number.
+    Handle,
+    /// An array.
+    List,
+    /// An object.
+    Object,
+    /// Several JSON types are accepted; the command checks the rest.
+    Any,
+}
+
+#[cfg(feature = "remote")]
+impl FieldShape {
+    /// The type name used by [`Remote::describe`].
+    pub const fn name(self) -> &'static str {
+        match self {
+            FieldShape::Number => "number",
+            FieldShape::Whole => "integer",
+            FieldShape::Flag => "flag",
+            FieldShape::Text => "text",
+            FieldShape::Handle => "handle",
+            FieldShape::List => "list",
+            FieldShape::Object => "object",
+            FieldShape::Any => "any",
+        }
+    }
+
+    /// A valid value of this shape as JSON text.
+    pub const fn sample(self) -> &'static str {
+        match self {
+            FieldShape::Number | FieldShape::Whole | FieldShape::Any => "1",
+            FieldShape::Flag => "true",
+            FieldShape::Text => "\"a\"",
+            FieldShape::Handle => "\"1\"",
+            FieldShape::List => "[]",
+            FieldShape::Object => "{}",
+        }
+    }
+
+    /// Whether `value` has this shape.
+    pub fn fits(self, value: &Json) -> bool {
+        match self {
+            FieldShape::Number => matches!(value, Json::Number(_)),
+            FieldShape::Whole | FieldShape::Handle => Remote::raw(value).is_some(),
+            FieldShape::Flag => matches!(value, Json::Bool(_)),
+            FieldShape::Text => matches!(value, Json::Text(_)),
+            FieldShape::List => matches!(value, Json::List(_)),
+            FieldShape::Object => matches!(value, Json::Object(_)),
+            FieldShape::Any => true,
+        }
+    }
+}
+
+/// One field of a text command: its key, shape and, when it may be left out, its default.
+#[cfg(feature = "remote")]
+#[derive(Clone, Copy, Debug)]
+pub struct FieldSpec {
+    /// The key in the command object.
+    pub name: &'static str,
+    /// The kind of value.
+    pub shape: FieldShape,
+    /// Whether the field must be present and not `null`.
+    pub required: bool,
+    /// The value used when an optional field is left out, as JSON text. Empty when required.
+    pub default: &'static str,
+    /// A valid value as JSON text.
+    pub sample: &'static str,
+}
+
+#[cfg(feature = "remote")]
+impl FieldSpec {
+    /// A required field.
+    pub const fn need(name: &'static str, shape: FieldShape) -> Self {
+        Self {
+            name,
+            shape,
+            required: true,
+            default: "",
+            sample: shape.sample(),
+        }
+    }
+
+    /// An optional field with its default as JSON text; the default is also its sample.
+    pub const fn pick(name: &'static str, shape: FieldShape, default: &'static str) -> Self {
+        Self {
+            name,
+            shape,
+            required: false,
+            default,
+            sample: default,
+        }
+    }
+
+    /// An optional field that is `null` when left out.
+    pub const fn none(name: &'static str, shape: FieldShape) -> Self {
+        Self {
+            name,
+            shape,
+            required: false,
+            default: "null",
+            sample: shape.sample(),
+        }
+    }
+
+    /// The same field with another valid sample value as JSON text.
+    pub const fn like(self, sample: &'static str) -> Self {
+        Self { sample, ..self }
+    }
+
+    /// Reads this field from a command object: `Err` carries the key when it is missing or
+    /// has the wrong shape.
+    pub fn check(&self, json: &Json) -> Result<(), &'static str> {
+        match json.get(self.name) {
+            None | Some(Json::Null) if self.required => Err(self.name),
+            None | Some(Json::Null) => Ok(()),
+            Some(value) if self.shape.fits(value) => Ok(()),
+            Some(_) => Err(self.name),
+        }
+    }
+
+    /// This field as JSON: `name`, `type`, `required`, `default` when optional, and `example`.
+    pub fn described(&self) -> Json {
+        let literal = |text: &str| Json::parse(text).unwrap_or(Json::Null);
+        let mut fields = vec![
+            ("name".into(), Json::Text(self.name.into())),
+            ("type".into(), Json::Text(self.shape.name().into())),
+            ("required".into(), Json::Bool(self.required)),
+        ];
+        if !self.required {
+            fields.push(("default".into(), literal(self.default)));
+        }
+        fields.push(("example".into(), literal(self.sample)));
+        Json::Object(fields)
+    }
+}
+
+/// A text command and the fields it reads, in several parts so commands can share parts.
+#[cfg(feature = "remote")]
+#[derive(Clone, Copy, Debug)]
+pub struct CommandSpec {
+    /// The `area.verb` name.
+    pub name: &'static str,
+    /// The parts of its fields, in reading order.
+    pub parts: &'static [&'static [FieldSpec]],
+}
+
+#[cfg(feature = "remote")]
+impl CommandSpec {
+    /// Every field of the command in reading order.
+    pub fn fields(&self) -> impl Iterator<Item = &'static FieldSpec> + use<> {
+        self.parts.iter().flat_map(|part| part.iter())
+    }
+
+    /// Reads all fields of a command object, see [`FieldSpec::check`].
+    pub fn check(&self, json: &Json) -> Result<(), &'static str> {
+        self.fields().try_for_each(|field| field.check(json))
+    }
+
+    /// This command as JSON: `command` and `fields`.
+    pub fn described(&self) -> Json {
+        Json::Object(vec![
+            ("command".into(), Json::Text(self.name.into())),
+            (
+                "fields".into(),
+                Json::List(self.fields().map(FieldSpec::described).collect()),
+            ),
+        ])
+    }
+}
+
 /// Text commands: one JSON object per line in, one JSON object per line out.
 ///
 /// A line names its command in `"command"` with the same `area.verb` as [`Command::name`],
@@ -976,6 +1157,780 @@ impl Remote {
         "world.resume",
         "world.speed",
     ];
+    #[cfg(feature = "scroll")]
+    const SCOPE: [FieldSpec; 1] = [FieldSpec::none("nested", FieldShape::Whole)];
+    #[cfg(any(feature = "scroll", feature = "tween"))]
+    const MOTION: [FieldSpec; 3] = [
+        FieldSpec::none("lerp", FieldShape::Number),
+        FieldSpec::none("duration", FieldShape::Number),
+        FieldSpec::none("easing", FieldShape::Text).like("\"linear\""),
+    ];
+    #[cfg(feature = "tween")]
+    const PLAYBACK: [FieldSpec; 11] = [
+        FieldSpec::pick("loop", FieldShape::Any, "false").like("2"),
+        FieldSpec::pick("gap", FieldShape::Number, "0"),
+        FieldSpec::pick("alternate", FieldShape::Flag, "false"),
+        FieldSpec::pick("reversed", FieldShape::Flag, "false"),
+        FieldSpec::pick("speed", FieldShape::Number, "1"),
+        FieldSpec::none("easing", FieldShape::Text).like("\"linear\""),
+        FieldSpec::pick("autoplay", FieldShape::Flag, "true"),
+        FieldSpec::pick("duration", FieldShape::Number, "0"),
+        FieldSpec::pick("group", FieldShape::Whole, "0"),
+        FieldSpec::pick("muted", FieldShape::Flag, "false"),
+        FieldSpec::none("frame_rate", FieldShape::Number).like("30"),
+    ];
+    #[cfg(feature = "tween")]
+    const POSITION: [FieldSpec; 6] = [
+        FieldSpec::none("at", FieldShape::Number),
+        FieldSpec::none("plus", FieldShape::Number),
+        FieldSpec::none("minus", FieldShape::Number),
+        FieldSpec::none("times", FieldShape::Number),
+        FieldSpec::pick("place", FieldShape::Text, "\"end\"").like("\"after_previous\""),
+        FieldSpec::none("at_label", FieldShape::Whole),
+    ];
+    #[cfg(feature = "drag")]
+    const CONTACT: [FieldSpec; 5] = [
+        FieldSpec::pick("pointer", FieldShape::Whole, "0"),
+        FieldSpec::need("time", FieldShape::Number),
+        FieldSpec::need("x", FieldShape::Number),
+        FieldSpec::need("y", FieldShape::Number),
+        FieldSpec::pick("pointer_kind", FieldShape::Text, "\"mouse\"").like("\"touch\""),
+    ];
+    #[cfg(feature = "scroll")]
+    const SIZES: [FieldSpec; 4] = [
+        FieldSpec::need("width", FieldShape::Number),
+        FieldSpec::need("height", FieldShape::Number),
+        FieldSpec::need("scroll_width", FieldShape::Number),
+        FieldSpec::need("scroll_height", FieldShape::Number),
+    ];
+    #[cfg(feature = "scroll")]
+    const LAYERS: [FieldSpec; 1] = [FieldSpec::none("layers", FieldShape::List)];
+    #[cfg(feature = "scroll")]
+    const RECT: [FieldSpec; 4] = [
+        FieldSpec::need("top", FieldShape::Number),
+        FieldSpec::need("height", FieldShape::Number),
+        FieldSpec::pick("left", FieldShape::Number, "0"),
+        FieldSpec::pick("width", FieldShape::Number, "0"),
+    ];
+    /// Every command with the fields it reads, in the order of [`Remote::NAMES`].
+    pub const FIELDS: [CommandSpec; Self::COUNT] = [
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "anchor.go",
+            parts: &[&[FieldSpec::need("value", FieldShape::Any)]],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "clip.add",
+            parts: &[
+                &[
+                    FieldSpec::need("clip", FieldShape::Handle),
+                    FieldSpec::none("open", FieldShape::Handle),
+                    FieldSpec::none("sync", FieldShape::Handle),
+                    FieldSpec::none("tracks", FieldShape::List),
+                ],
+                &Self::POSITION,
+                &Self::PLAYBACK,
+            ],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "clip.cancel",
+            parts: &[&[FieldSpec::need("clip", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "clip.complete",
+            parts: &[&[FieldSpec::need("clip", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "clip.create",
+            parts: &[
+                &[FieldSpec::need("tracks", FieldShape::List)],
+                &Self::PLAYBACK,
+            ],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "clip.label",
+            parts: &[
+                &[
+                    FieldSpec::need("clip", FieldShape::Handle),
+                    FieldSpec::need("label", FieldShape::Whole),
+                ],
+                &Self::POSITION,
+            ],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "clip.marker",
+            parts: &[
+                &[
+                    FieldSpec::need("clip", FieldShape::Handle),
+                    FieldSpec::need("marker", FieldShape::Whole),
+                ],
+                &Self::POSITION,
+            ],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "clip.open",
+            parts: &[&Self::PLAYBACK],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "clip.pause",
+            parts: &[&[FieldSpec::need("clip", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "clip.play",
+            parts: &[&[FieldSpec::need("clip", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "clip.rate",
+            parts: &[&[
+                FieldSpec::need("clip", FieldShape::Handle),
+                FieldSpec::need("value", FieldShape::Number),
+            ]],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "clip.refresh",
+            parts: &[&[FieldSpec::need("clip", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "clip.remove",
+            parts: &[&[FieldSpec::need("clip", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "clip.restart",
+            parts: &[&[FieldSpec::need("clip", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "clip.resume",
+            parts: &[&[FieldSpec::need("clip", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "clip.reverse",
+            parts: &[&[FieldSpec::need("clip", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "clip.revert",
+            parts: &[&[FieldSpec::need("clip", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "clip.seal",
+            parts: &[&[FieldSpec::need("clip", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "clip.seek",
+            parts: &[&[
+                FieldSpec::need("clip", FieldShape::Handle),
+                FieldSpec::need("time", FieldShape::Number),
+            ]],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "clip.stretch",
+            parts: &[&[
+                FieldSpec::need("clip", FieldShape::Handle),
+                FieldSpec::need("duration", FieldShape::Number),
+            ]],
+        },
+        #[cfg(feature = "drag")]
+        CommandSpec {
+            name: "drag.add",
+            parts: &[&[
+                FieldSpec::pick("start", FieldShape::List, "[0,0]").like("[0,0]"),
+                FieldSpec::pick("axis", FieldShape::Text, "\"both\"").like("\"horizontal\""),
+                FieldSpec::none("bounds", FieldShape::Object)
+                    .like("{\"min\":[0,0],\"max\":[100,100]}"),
+                FieldSpec::none("rubber", FieldShape::Object)
+                    .like("{\"factor\":0.5,\"limit\":100}"),
+                FieldSpec::none("snap_x", FieldShape::Any).like("[10]"),
+                FieldSpec::none("snap_y", FieldShape::Any).like("[10]"),
+                FieldSpec::pick("fastest", FieldShape::Number, "20"),
+                FieldSpec::pick("slowest", FieldShape::Number, "0"),
+                FieldSpec::pick("multiplier", FieldShape::Number, "1"),
+                FieldSpec::none("decay", FieldShape::Object).like("{\"exponential\":0.3}"),
+                FieldSpec::none("spring", FieldShape::Object)
+                    .like("{\"stiffness\":100,\"damping\":10}"),
+                FieldSpec::none("edge", FieldShape::Object)
+                    .like("{\"min\":[0,0],\"max\":[100,100],\"zone\":10,\"speed\":1}"),
+                FieldSpec::pick("group", FieldShape::Whole, "0"),
+            ]],
+        },
+        #[cfg(feature = "drag")]
+        CommandSpec {
+            name: "drag.bounds",
+            parts: &[&[
+                FieldSpec::need("drag", FieldShape::Handle),
+                FieldSpec::none("bounds", FieldShape::Object)
+                    .like("{\"min\":[0,0],\"max\":[100,100]}"),
+            ]],
+        },
+        #[cfg(feature = "drag")]
+        CommandSpec {
+            name: "drag.cancel",
+            parts: &[&[FieldSpec::need("drag", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "drag")]
+        CommandSpec {
+            name: "drag.down",
+            parts: &[
+                &[FieldSpec::need("drag", FieldShape::Handle)],
+                &Self::CONTACT,
+            ],
+        },
+        #[cfg(feature = "drag")]
+        CommandSpec {
+            name: "drag.enable",
+            parts: &[&[
+                FieldSpec::need("drag", FieldShape::Handle),
+                FieldSpec::need("value", FieldShape::Flag),
+            ]],
+        },
+        #[cfg(feature = "drag")]
+        CommandSpec {
+            name: "drag.in_view",
+            parts: &[&[
+                FieldSpec::need("drag", FieldShape::Handle),
+                FieldSpec::need("bounds", FieldShape::Object)
+                    .like("{\"min\":[0,0],\"max\":[100,100]}"),
+            ]],
+        },
+        #[cfg(feature = "drag")]
+        CommandSpec {
+            name: "drag.move",
+            parts: &[
+                &[FieldSpec::need("drag", FieldShape::Handle)],
+                &Self::CONTACT,
+                &Self::LAYERS,
+            ],
+        },
+        #[cfg(feature = "drag")]
+        CommandSpec {
+            name: "drag.remove",
+            parts: &[&[FieldSpec::need("drag", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "drag")]
+        CommandSpec {
+            name: "drag.reset",
+            parts: &[&[FieldSpec::need("drag", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "drag")]
+        CommandSpec {
+            name: "drag.set",
+            parts: &[&[
+                FieldSpec::need("drag", FieldShape::Handle),
+                FieldSpec::none("x", FieldShape::Number),
+                FieldSpec::none("y", FieldShape::Number),
+            ]],
+        },
+        #[cfg(feature = "drag")]
+        CommandSpec {
+            name: "drag.stop",
+            parts: &[&[FieldSpec::need("drag", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "drag")]
+        CommandSpec {
+            name: "drag.up",
+            parts: &[
+                &[FieldSpec::need("drag", FieldShape::Handle)],
+                &Self::CONTACT,
+            ],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "follow.motion",
+            parts: &[
+                &[
+                    FieldSpec::need("lane", FieldShape::Handle),
+                    FieldSpec::pick("channel", FieldShape::Whole, "0"),
+                    FieldSpec::pick("group", FieldShape::Whole, "0"),
+                ],
+                &Self::MOTION,
+            ],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "follow.remove",
+            parts: &[&[FieldSpec::need("follower", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "follow.set",
+            parts: &[&[
+                FieldSpec::need("follower", FieldShape::Handle),
+                FieldSpec::need("value", FieldShape::Number),
+            ]],
+        },
+        #[cfg(feature = "form")]
+        CommandSpec {
+            name: "form.flip",
+            parts: &[&[
+                FieldSpec::need("before", FieldShape::List),
+                FieldSpec::need("after", FieldShape::List),
+                FieldSpec::need("progress", FieldShape::Any),
+                FieldSpec::none("previous", FieldShape::Handle),
+            ]],
+        },
+        #[cfg(feature = "form")]
+        CommandSpec {
+            name: "form.lines",
+            parts: &[&[FieldSpec::need("blocks", FieldShape::List)]],
+        },
+        #[cfg(feature = "form")]
+        CommandSpec {
+            name: "form.morph",
+            parts: &[&[
+                FieldSpec::need("from", FieldShape::Handle),
+                FieldSpec::need("to", FieldShape::Handle),
+                FieldSpec::need("progress", FieldShape::Any),
+                FieldSpec::pick("points", FieldShape::Whole, "64"),
+            ]],
+        },
+        #[cfg(feature = "form")]
+        CommandSpec {
+            name: "form.remove",
+            parts: &[&[FieldSpec::need("form", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "form")]
+        CommandSpec {
+            name: "form.scramble",
+            parts: &[&[
+                FieldSpec::need("start", FieldShape::Text),
+                FieldSpec::need("end", FieldShape::Text),
+                FieldSpec::need("progress", FieldShape::Any),
+                FieldSpec::pick("seed", FieldShape::Whole, "0"),
+                FieldSpec::pick("settle", FieldShape::Number, "0.3"),
+                FieldSpec::pick("churn", FieldShape::Whole, "30"),
+                FieldSpec::pick("reveal", FieldShape::Text, "\"left\"").like("\"right\""),
+                FieldSpec::none("pool", FieldShape::Text),
+            ]],
+        },
+        #[cfg(feature = "form")]
+        CommandSpec {
+            name: "form.stroke",
+            parts: &[&[
+                FieldSpec::need("length", FieldShape::Number),
+                FieldSpec::need("to", FieldShape::Any),
+                FieldSpec::need("out", FieldShape::Handle),
+                FieldSpec::none("from", FieldShape::Any),
+                FieldSpec::none("scale", FieldShape::Number),
+            ]],
+        },
+        #[cfg(feature = "form")]
+        CommandSpec {
+            name: "form.trail",
+            parts: &[&[
+                FieldSpec::need("path", FieldShape::Handle),
+                FieldSpec::need("progress", FieldShape::Any),
+                FieldSpec::need("out", FieldShape::Handle),
+                FieldSpec::pick("offset", FieldShape::Number, "0"),
+            ]],
+        },
+        #[cfg(feature = "drag")]
+        CommandSpec {
+            name: "gesture.add",
+            parts: &[&[
+                FieldSpec::pick("press_ms", FieldShape::Number, "500"),
+                FieldSpec::pick("double_ms", FieldShape::Number, "300"),
+                FieldSpec::pick("swipe_distance", FieldShape::Number, "40"),
+                FieldSpec::pick("swipe_speed", FieldShape::Number, "0.3"),
+                FieldSpec::pick("group", FieldShape::Whole, "0"),
+            ]],
+        },
+        #[cfg(feature = "drag")]
+        CommandSpec {
+            name: "gesture.cancel",
+            parts: &[&[FieldSpec::need("gesture", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "drag")]
+        CommandSpec {
+            name: "gesture.down",
+            parts: &[
+                &[FieldSpec::need("gesture", FieldShape::Handle)],
+                &Self::CONTACT,
+            ],
+        },
+        #[cfg(feature = "drag")]
+        CommandSpec {
+            name: "gesture.move",
+            parts: &[
+                &[FieldSpec::need("gesture", FieldShape::Handle)],
+                &Self::CONTACT,
+            ],
+        },
+        #[cfg(feature = "drag")]
+        CommandSpec {
+            name: "gesture.remove",
+            parts: &[&[FieldSpec::need("gesture", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "drag")]
+        CommandSpec {
+            name: "gesture.up",
+            parts: &[
+                &[FieldSpec::need("gesture", FieldShape::Handle)],
+                &Self::CONTACT,
+            ],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "group.pause",
+            parts: &[&[FieldSpec::need("group", FieldShape::Whole)]],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "group.remove",
+            parts: &[&[FieldSpec::need("group", FieldShape::Whole)]],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "group.resume",
+            parts: &[&[FieldSpec::need("group", FieldShape::Whole)]],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "group.revert",
+            parts: &[&[FieldSpec::need("group", FieldShape::Whole)]],
+        },
+        CommandSpec {
+            name: "lane.add",
+            parts: &[&[
+                FieldSpec::pick("target", FieldShape::Whole, "0"),
+                FieldSpec::pick("property", FieldShape::Whole, "0"),
+                FieldSpec::pick("kind", FieldShape::Text, "\"scalar\""),
+                FieldSpec::none("width", FieldShape::Whole),
+                FieldSpec::pick("start", FieldShape::Any, "0"),
+            ]],
+        },
+        CommandSpec {
+            name: "lane.precision",
+            parts: &[&[FieldSpec::none("decimals", FieldShape::Whole)]],
+        },
+        CommandSpec {
+            name: "lane.remove",
+            parts: &[&[FieldSpec::need("lane", FieldShape::Handle)]],
+        },
+        CommandSpec {
+            name: "lane.remove_many",
+            parts: &[&[FieldSpec::need("lanes", FieldShape::List)]],
+        },
+        CommandSpec {
+            name: "lane.set",
+            parts: &[&[
+                FieldSpec::need("lane", FieldShape::Handle),
+                FieldSpec::need("value", FieldShape::Any),
+            ]],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "link.click",
+            parts: &[&[
+                FieldSpec::need("current", FieldShape::Text).like("\"https://a.test/\""),
+                FieldSpec::none("links", FieldShape::List),
+            ]],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "motion.reduce",
+            parts: &[&[FieldSpec::need("value", FieldShape::Flag)]],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "nested.detach",
+            parts: &[&[FieldSpec::need("nested", FieldShape::Whole)]],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "overflow.set",
+            parts: &[&[FieldSpec::need("value", FieldShape::Flag)]],
+        },
+        #[cfg(feature = "form")]
+        CommandSpec {
+            name: "path.add",
+            parts: &[&[
+                FieldSpec::need("d", FieldShape::Text).like("\"M0 0 L1 1\""),
+                FieldSpec::pick("tolerance", FieldShape::Number, "0.01"),
+            ]],
+        },
+        #[cfg(feature = "form")]
+        CommandSpec {
+            name: "path.remove",
+            parts: &[&[FieldSpec::need("path", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "pointer.down",
+            parts: &[
+                &[FieldSpec::pick("button", FieldShape::Whole, "0")],
+                &Self::LAYERS,
+            ],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "scroll.input",
+            parts: &[
+                &[
+                    FieldSpec::need("kind", FieldShape::Text).like("\"wheel\""),
+                    FieldSpec::pick("dx", FieldShape::Number, "0"),
+                    FieldSpec::pick("dy", FieldShape::Number, "0"),
+                    FieldSpec::pick("mode", FieldShape::Text, "\"pixel\""),
+                    FieldSpec::pick("ctrl", FieldShape::Flag, "false"),
+                    FieldSpec::none("x", FieldShape::Number),
+                    FieldSpec::none("y", FieldShape::Number),
+                    FieldSpec::pick("cancelable", FieldShape::Flag, "true"),
+                ],
+                &Self::LAYERS,
+            ],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "scroll.lock",
+            parts: &[&Self::SCOPE],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "scroll.measure",
+            parts: &[&Self::SCOPE, &Self::SIZES],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "scroll.native",
+            parts: &[
+                &Self::SCOPE,
+                &[FieldSpec::need("value", FieldShape::Number)],
+            ],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "scroll.reset",
+            parts: &[&Self::SCOPE],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "scroll.resize",
+            parts: &[&Self::SCOPE, &Self::SIZES],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "scroll.shown",
+            parts: &[
+                &Self::SCOPE,
+                &[FieldSpec::need("value", FieldShape::Number)],
+            ],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "scroll.start",
+            parts: &[&Self::SCOPE],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "scroll.stop",
+            parts: &[&Self::SCOPE],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "scroll.to",
+            parts: &[
+                &[
+                    FieldSpec::pick("offset", FieldShape::Number, "0"),
+                    FieldSpec::pick("immediate", FieldShape::Flag, "false"),
+                    FieldSpec::pick("lock", FieldShape::Flag, "false"),
+                    FieldSpec::pick("force", FieldShape::Flag, "false"),
+                ],
+                &Self::SCOPE,
+                &[FieldSpec::need("value", FieldShape::Any)],
+            ],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "scroll.unlock",
+            parts: &[&Self::SCOPE],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "scroll.viewport",
+            parts: &[&[
+                FieldSpec::need("width", FieldShape::Number),
+                FieldSpec::need("height", FieldShape::Number),
+            ]],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "selection.set",
+            parts: &[&[FieldSpec::none("selection", FieldShape::Object)
+                .like("{\"start_x\":0,\"start_y\":0,\"end_x\":1,\"end_y\":1}")]],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "snap.add",
+            parts: &[&[FieldSpec::need("value", FieldShape::Number)]],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "snap.element",
+            parts: &[&Self::RECT, &[FieldSpec::none("align", FieldShape::List)]],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "snap.go",
+            parts: &[&[FieldSpec::need("index", FieldShape::Number)]],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "snap.init",
+            parts: &[
+                &[
+                    FieldSpec::pick("kind", FieldShape::Text, "\"proximity\"")
+                        .like("\"mandatory\""),
+                    FieldSpec::pick("threshold", FieldShape::Any, "{\"percent\":50}")
+                        .like("\"viewport\""),
+                    FieldSpec::pick("debounce", FieldShape::Number, "500"),
+                    FieldSpec::pick("landing", FieldShape::Flag, "false"),
+                ],
+                &Self::MOTION,
+            ],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "snap.next",
+            parts: &[],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "snap.previous",
+            parts: &[],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "snap.remove",
+            parts: &[&[FieldSpec::need("id", FieldShape::Whole)]],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "snap.start",
+            parts: &[],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "snap.stop",
+            parts: &[],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "snap.update",
+            parts: &[&[FieldSpec::need("id", FieldShape::Whole)], &Self::RECT],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "state.define",
+            parts: &[&[
+                FieldSpec::need("state", FieldShape::Whole),
+                FieldSpec::need("values", FieldShape::List),
+            ]],
+        },
+        #[cfg(feature = "tween")]
+        CommandSpec {
+            name: "state.go",
+            parts: &[&[FieldSpec::need("state", FieldShape::Whole)]],
+        },
+        CommandSpec {
+            name: "trace.set",
+            parts: &[&[FieldSpec::pick("capacity", FieldShape::Whole, "0")]],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "watch.add",
+            parts: &[
+                &[
+                    FieldSpec::need("start", FieldShape::Number),
+                    FieldSpec::need("size", FieldShape::Number),
+                ],
+                &Self::SCOPE,
+                &[
+                    FieldSpec::pick(
+                        "enter",
+                        FieldShape::Object,
+                        "{\"container\":\"end\",\"target\":\"start\"}",
+                    )
+                    .like("{\"container\":\"start\",\"target\":\"end\"}"),
+                    FieldSpec::pick(
+                        "leave",
+                        FieldShape::Object,
+                        "{\"container\":\"start\",\"target\":\"end\"}",
+                    )
+                    .like("{\"container\":\"end\",\"target\":\"start\"}"),
+                    FieldSpec::pick("coupling", FieldShape::Text, "\"direct\""),
+                    FieldSpec::pick("once", FieldShape::Flag, "false"),
+                    FieldSpec::pick("group", FieldShape::Whole, "0"),
+                ],
+                &Self::MOTION,
+            ],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "watch.link",
+            parts: &[&[
+                FieldSpec::need("watch", FieldShape::Handle),
+                FieldSpec::none("link", FieldShape::Object).like("{\"clip\":\"1\"}"),
+            ]],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "watch.remove",
+            parts: &[&[FieldSpec::need("watch", FieldShape::Handle)]],
+        },
+        #[cfg(feature = "scroll")]
+        CommandSpec {
+            name: "watch.update",
+            parts: &[&[
+                FieldSpec::need("watch", FieldShape::Handle),
+                FieldSpec::need("start", FieldShape::Number),
+                FieldSpec::need("size", FieldShape::Number),
+            ]],
+        },
+        CommandSpec {
+            name: "world.fps",
+            parts: &[&[FieldSpec::none("value", FieldShape::Number)]],
+        },
+        CommandSpec {
+            name: "world.frame",
+            parts: &[&[FieldSpec::need("time", FieldShape::Number)]],
+        },
+        CommandSpec {
+            name: "world.hidden",
+            parts: &[&[FieldSpec::need("value", FieldShape::Flag)]],
+        },
+        CommandSpec {
+            name: "world.pace",
+            parts: &[&[FieldSpec::need("value", FieldShape::Flag)]],
+        },
+        CommandSpec {
+            name: "world.pause",
+            parts: &[],
+        },
+        CommandSpec {
+            name: "world.resume",
+            parts: &[],
+        },
+        CommandSpec {
+            name: "world.speed",
+            parts: &[&[FieldSpec::need("value", FieldShape::Number)]],
+        },
+    ];
     /// The command name is not one of [`Remote::NAMES`].
     pub const UNKNOWN_COMMAND: Invalid = Invalid("unknown command");
     /// A field is missing or has the wrong type.
@@ -990,6 +1945,32 @@ impl Remote {
             .and_then(|json| Self::send(world, &json));
         match answer {
             Ok(reply) => Self::reply(reply),
+            Err((invalid, field)) => Self::failure(invalid, field),
+        }
+        .written()
+    }
+
+    /// The fields of one command, `None` for a name that is not in [`Remote::NAMES`].
+    pub fn spec_of(name: &str) -> Option<&'static CommandSpec> {
+        Self::FIELDS.iter().find(|spec| spec.name == name)
+    }
+
+    /// The fields of one command or of all, as one JSON line:
+    /// `{"ok":true,"commands":[{"command":…,"fields":[{"name":…,"type":…,"required":…,"default":…,"example":…}]}]}`.
+    /// Types are `number`, `integer`, `flag`, `text`, `handle`, `list`, `object` and `any`.
+    /// An unknown name answers like [`Remote::run`] does.
+    pub fn describe(name: Option<&str>) -> String {
+        let commands = match name {
+            None => Ok(Self::FIELDS.iter().map(CommandSpec::described).collect()),
+            Some(name) => Self::spec_of(name)
+                .map(|spec| vec![spec.described()])
+                .ok_or((Self::UNKNOWN_COMMAND, Some("command"))),
+        };
+        match commands {
+            Ok(commands) => Json::Object(vec![
+                ("ok".into(), Json::Bool(true)),
+                ("commands".into(), Json::List(commands)),
+            ]),
             Err((invalid, field)) => Self::failure(invalid, field),
         }
         .written()
@@ -1252,6 +2233,10 @@ impl Remote {
             .get("command")
             .and_then(Json::text)
             .ok_or((Self::BAD_FIELD, Some("command")))?;
+        Self::spec_of(name)
+            .ok_or((Self::UNKNOWN_COMMAND, Some("command")))?
+            .check(json)
+            .map_err(|field| (Self::BAD_FIELD, Some(field)))?;
         let command: Command<'_> = match name {
             "world.frame" => Command::Frame(Self::number(json, "time")?),
             "world.pause" => Command::Tempo(TempoCommand::Pause),

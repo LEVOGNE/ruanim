@@ -132,10 +132,7 @@ impl Server {
         match name {
             "send" => {
                 let answer = Remote::run(&mut self.world, &arguments.written());
-                let ok = Json::parse(&answer)
-                    .ok()
-                    .and_then(|reply| reply.get("ok").and_then(Json::boolean))
-                    == Some(true);
+                let ok = Self::succeeded(&answer);
                 if ok
                     && arguments.get("command").and_then(Json::text) == Some("world.frame")
                     && let Some(time) = arguments.get("time").and_then(Json::number)
@@ -144,6 +141,19 @@ impl Server {
                 }
                 Some((answer, !ok))
             }
+            "describe" => Some(
+                match match arguments.get("command") {
+                    None | Some(Json::Null) => Some(None),
+                    Some(command) => command.text().map(Some),
+                } {
+                    Some(command) => {
+                        let answer = Remote::describe(command);
+                        let ok = Self::succeeded(&answer);
+                        (answer, !ok)
+                    }
+                    None => ("command must be a text".into(), true),
+                },
+            ),
             "frame" => Some(
                 match Self::count(arguments.get("count"), 1.0, Self::FRAMES_MOST) {
                     Some(count) => {
@@ -159,6 +169,13 @@ impl Server {
             "simulate" => Some(self.simulate(arguments)),
             _ => None,
         }
+    }
+
+    fn succeeded(answer: &str) -> bool {
+        Json::parse(answer)
+            .ok()
+            .and_then(|reply| reply.get("ok").and_then(Json::boolean))
+            == Some(true)
     }
 
     fn step(&mut self) {
@@ -229,10 +246,20 @@ impl Server {
             Self::tool(
                 "send",
                 &format!(
-                    "Send one RuAnim command. The arguments are the command object itself: \"command\" names it as area.verb, the other fields are its values, for example {{\"command\":\"scroll.to\",\"value\":1000}} or {{\"command\":\"lane.add\",\"start\":0}}. Handles are decimal strings. Advance time with the frame or simulate tool. Commands: {names}."
+                    "Send one RuAnim command. The arguments are the command object itself: \"command\" names it as area.verb, the other fields are its values, for example {{\"command\":\"scroll.to\",\"value\":1000}} or {{\"command\":\"lane.add\",\"start\":0}}. Handles are decimal strings. Advance time with the frame or simulate tool. The describe tool lists the fields, types and defaults of a command. Commands: {names}."
                 ),
                 vec![("command", "string", "The command name, area.verb.")],
                 true,
+            ),
+            Self::tool(
+                "describe",
+                "Describe the fields of one send command or of all: for each command its fields with name, type (number, integer, flag, text, handle, list, object, any), whether it is required, its default and an example value. Handles are decimal strings.",
+                vec![(
+                    "command",
+                    "string",
+                    "The command name, area.verb. Leave it out to describe all commands.",
+                )],
+                false,
             ),
             Self::tool(
                 "frame",
@@ -459,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    fn handshake_lists_the_four_tools() {
+    fn handshake_lists_the_five_tools() {
         let mut probe = Probe::new();
         let fresh = probe.ask("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2099-01-01\"}}");
         let result = fresh.get("result").expect("Ergebnis");
@@ -501,7 +528,7 @@ mod tests {
             .iter()
             .filter_map(|tool| tool.get("name").and_then(Json::text))
             .collect();
-        assert_eq!(names, ["send", "frame", "read", "simulate"]);
+        assert_eq!(names, ["send", "describe", "frame", "read", "simulate"]);
         for tool in tools {
             assert_eq!(
                 tool.get("inputSchema").and_then(|s| s.get("type")),
@@ -562,6 +589,31 @@ mod tests {
         let (state, failed) = probe.call("read", "{}");
         assert!(!failed);
         assert!(state.get("events").and_then(Json::list).is_some());
+    }
+
+    #[test]
+    fn describe_answers_from_the_same_table_as_send() {
+        let mut probe = Probe::new();
+        let (all, failed) = probe.call("describe", "{}");
+        assert!(!failed);
+        assert_eq!(all.written(), Remote::describe(None));
+        let (one, failed) = probe.call("describe", "{\"command\":\"clip.seek\"}");
+        assert!(!failed);
+        assert_eq!(one.written(), Remote::describe(Some("clip.seek")));
+        let fields = one
+            .get("commands")
+            .and_then(Json::list)
+            .and_then(|commands| commands.first())
+            .and_then(|command| command.get("fields"))
+            .and_then(Json::list)
+            .expect("Felder");
+        assert_eq!(fields.len(), 2);
+        let (null, failed) = probe.call("describe", "{\"command\":null}");
+        assert!(!failed);
+        assert_eq!(null.written(), Remote::describe(None));
+        for arguments in ["{\"command\":\"world.fly\"}", "{\"command\":5}"] {
+            assert!(probe.call("describe", arguments).1, "{arguments}");
+        }
     }
 
     #[test]
