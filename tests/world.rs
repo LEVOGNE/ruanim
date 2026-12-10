@@ -7298,6 +7298,199 @@ mod tests {
         assert_eq!(unique.len(), Remote::NAMES.len());
     }
 
+    struct Table;
+
+    impl Table {
+        const EXCLUSIVE: [&'static [&'static str]; 2] =
+            [&["plus", "minus", "times"], &["open", "sync"]];
+
+        fn value(field: &FieldSpec, dice: &mut Dice, handles: &[String]) -> Json {
+            match field.shape {
+                FieldShape::Flag => Json::Bool(dice.chance(0.5)),
+                FieldShape::Handle if !handles.is_empty() && dice.chance(0.5) => {
+                    Json::Text(handles[dice.below(handles.len() as u64) as usize].clone())
+                }
+                _ => Json::parse(field.sample).expect("Beispiel ist JSON"),
+            }
+        }
+
+        fn line(
+            spec: &CommandSpec,
+            dice: &mut Dice,
+            handles: &[String],
+            dropped: Option<&str>,
+        ) -> String {
+            let mut fields = vec![("command".to_owned(), Json::Text(spec.name.into()))];
+            let mut taken: Vec<&str> = Vec::new();
+            for field in spec.fields() {
+                let blocked = Self::EXCLUSIVE.iter().any(|group| {
+                    group.contains(&field.name) && group.iter().any(|n| taken.contains(n))
+                });
+                let wanted = field.required
+                    || (spec.name == "clip.add" && field.name == "tracks")
+                    || (dropped.is_none() && dice.chance(0.5));
+                if wanted && !blocked && dropped != Some(field.name) {
+                    taken.push(field.name);
+                    fields.push((field.name.to_owned(), Self::value(field, dice, handles)));
+                }
+            }
+            Json::Object(fields).written()
+        }
+    }
+
+    #[test]
+    fn table_built_commands_are_accepted() {
+        let mut dice = Dice::seed(0x7AB1E);
+        for _ in 0..Dice::rounds(40) {
+            let mut world = Console::world();
+            let mut handles: Vec<String> = Vec::new();
+            for spec in Remote::FIELDS {
+                let line = Table::line(&spec, &mut dice, &handles, None);
+                let answer = Console::answer(&mut world, &line);
+                assert!(answer.get("error").is_none(), "{line} -> {answer:?}");
+                if let Some(handle) = answer.get("handle").and_then(Json::text) {
+                    handles.push(handle.to_owned());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_required_field_is_named_from_the_table() {
+        let mut dice = Dice::seed(0xD20F);
+        let mut checked = 0;
+        for spec in Remote::FIELDS {
+            for field in spec.fields().filter(|field| field.required) {
+                let mut world = Console::world();
+                let line = Table::line(&spec, &mut dice, &[], Some(field.name));
+                let answer = Console::answer(&mut world, &line);
+                assert_eq!(
+                    answer.get("field"),
+                    Some(&Json::Text(field.name.into())),
+                    "{line} -> {answer:?}"
+                );
+                let line = line.replacen("{", &format!("{{\"{}\":null,", field.name), 1);
+                let answer = Console::answer(&mut world, &line);
+                assert_eq!(
+                    answer.get("field"),
+                    Some(&Json::Text(field.name.into())),
+                    "{line} -> {answer:?}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 100, "{checked}");
+    }
+
+    #[test]
+    fn a_field_of_the_wrong_shape_is_named_from_the_table() {
+        let wrong = |shape: FieldShape| match shape {
+            FieldShape::Any => None,
+            FieldShape::Flag | FieldShape::Number | FieldShape::Whole | FieldShape::Handle => {
+                Some("[]")
+            }
+            FieldShape::Text | FieldShape::List | FieldShape::Object => Some("false"),
+        };
+        for spec in Remote::FIELDS {
+            for field in spec.fields() {
+                let Some(bad) = wrong(field.shape) else {
+                    continue;
+                };
+                let mut world = Console::world();
+                let mut dice = Dice::seed(1);
+                let line = Table::line(&spec, &mut dice, &[], Some(field.name));
+                let line = line.replacen("{", &format!("{{\"{}\":{bad},", field.name), 1);
+                let answer = Console::answer(&mut world, &line);
+                assert_eq!(
+                    answer.get("field"),
+                    Some(&Json::Text(field.name.into())),
+                    "{line} -> {answer:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn describe_lists_every_command_with_typed_fields() {
+        let all = Json::parse(&Remote::describe(None)).expect("JSON");
+        assert_eq!(all.get("ok"), Some(&Json::Bool(true)));
+        let commands = all.get("commands").and_then(Json::list).expect("Liste");
+        let listed: Vec<&str> = commands
+            .iter()
+            .filter_map(|command| command.get("command").and_then(Json::text))
+            .collect();
+        assert_eq!(listed, Remote::NAMES.to_vec());
+        let one = Json::parse(&Remote::describe(Some("scroll.to"))).expect("JSON");
+        assert_eq!(
+            one.written(),
+            "{\"ok\":true,\"commands\":[{\"command\":\"scroll.to\",\"fields\":[\
+{\"name\":\"offset\",\"type\":\"number\",\"required\":false,\"default\":0,\"example\":0},\
+{\"name\":\"immediate\",\"type\":\"flag\",\"required\":false,\"default\":false,\"example\":false},\
+{\"name\":\"lock\",\"type\":\"flag\",\"required\":false,\"default\":false,\"example\":false},\
+{\"name\":\"force\",\"type\":\"flag\",\"required\":false,\"default\":false,\"example\":false},\
+{\"name\":\"nested\",\"type\":\"integer\",\"required\":false,\"default\":null,\"example\":1},\
+{\"name\":\"value\",\"type\":\"any\",\"required\":true,\"example\":1}]}]}"
+        );
+        assert_eq!(
+            Remote::describe(Some("world.nothing")),
+            "{\"ok\":false,\"error\":\"unknown command\",\"field\":\"command\"}"
+        );
+        assert_eq!(
+            Remote::describe(Some("world.pause")),
+            "{\"ok\":true,\"commands\":[{\"command\":\"world.pause\",\"fields\":[]}]}"
+        );
+    }
+
+    #[test]
+    fn table_defaults_equal_the_typed_defaults() {
+        let number = |command: &str, key: &str| {
+            Remote::spec_of(command)
+                .and_then(|spec| spec.fields().find(|field| field.name == key))
+                .and_then(|field| Json::parse(field.default).ok())
+                .and_then(|value| value.number())
+                .expect("Standardwert")
+        };
+        let flag = |command: &str, key: &str| {
+            Remote::spec_of(command)
+                .and_then(|spec| spec.fields().find(|field| field.name == key))
+                .and_then(|field| Json::parse(field.default).ok())
+                .and_then(|value| value.boolean())
+                .expect("Standardwert")
+        };
+        let gesture = RecognizerSpec::default();
+        assert_eq!(number("gesture.add", "press_ms"), gesture.press_ms);
+        assert_eq!(number("gesture.add", "double_ms"), gesture.double_ms);
+        assert_eq!(
+            number("gesture.add", "swipe_distance"),
+            gesture.swipe_distance
+        );
+        assert_eq!(number("gesture.add", "swipe_speed"), gesture.swipe_speed);
+        let playback = Playback::default();
+        for command in ["clip.create", "clip.open", "clip.add"] {
+            assert_eq!(number(command, "gap"), playback.gap);
+            assert_eq!(number(command, "speed"), playback.speed);
+            assert_eq!(number(command, "duration"), playback.duration);
+            assert_eq!(flag(command, "alternate"), playback.alternate);
+            assert_eq!(flag(command, "reversed"), playback.reversed);
+            assert_eq!(flag(command, "autoplay"), playback.autoplay);
+            assert_eq!(flag(command, "muted"), playback.muted);
+        }
+        let throw = Throw::default();
+        assert_eq!(number("drag.add", "fastest"), throw.fastest);
+        assert_eq!(number("drag.add", "slowest"), throw.slowest);
+        assert_eq!(number("drag.add", "multiplier"), throw.multiplier);
+        let snap = SnapOptions::default();
+        assert_eq!(number("snap.init", "debounce"), snap.debounce);
+        assert_eq!(flag("snap.init", "landing"), snap.landing);
+        assert_eq!(number("path.add", "tolerance"), Path::TOLERANCE);
+        assert_eq!(number("form.scramble", "settle"), ScrambleSpec::SETTLE);
+        assert_eq!(
+            number("form.scramble", "churn"),
+            f64::from(ScrambleSpec::CHURN)
+        );
+        assert_eq!(number("form.morph", "points"), MorphSpec::POINTS as f64);
+    }
+
     #[test]
     fn remote_moves_every_area_through_text() {
         let mut world = Console::world();
