@@ -272,6 +272,45 @@ impl Order {
             .collect()
     }
 
+    const FEATURE_LINES: [&'static str; 6] = [
+        "default = [\"scroll\", \"tween\", \"drag\", \"form\", \"remote\"]",
+        "scroll = []",
+        "tween = []",
+        "drag = [\"scroll\"]",
+        "form = []",
+        "remote = []",
+    ];
+    const FEATURE_ITEMS: [(&'static str, &'static str); 5] = [
+        ("pub mod drag;", "drag"),
+        ("pub mod form;", "form"),
+        ("pub mod scroll;", "scroll"),
+        ("pub mod tween;", "tween"),
+        ("pub struct Remote;", "remote"),
+    ];
+    const FEATURE_COMBINATIONS: &'static str = "COMBINATIONS = (\"\", \"scroll\", \"tween\", \"drag\", \"form\", \"remote\", \"scroll,remote\")";
+
+    fn feature_misses(manifest: &str, lib: &str, program: &str) -> Vec<String> {
+        let mut misses = Vec::new();
+        let lines: Vec<&str> = manifest.lines().map(str::trim).collect();
+        for line in Order::FEATURE_LINES {
+            if !lines.contains(&line) {
+                misses.push(format!("Cargo.toml: {line}"));
+            }
+        }
+        let code: Vec<&str> = lib.lines().map(str::trim).collect();
+        for (item, feature) in Order::FEATURE_ITEMS {
+            let gate = format!("#[cfg(feature = \"{feature}\")]");
+            match code.iter().position(|line| *line == item) {
+                Some(at) if code[at.saturating_sub(2)..at].contains(&gate.as_str()) => {}
+                _ => misses.push(format!("lib.rs: {item} ohne {gate}")),
+            }
+        }
+        if !program.contains(Order::FEATURE_COMBINATIONS) {
+            misses.push("tools/pruefung.py: Feature-Kombinationen".to_owned());
+        }
+        misses
+    }
+
     fn wasm_builds_use_profile(readme: &str) -> bool {
         let builds: Vec<&str> = readme
             .lines()
@@ -506,6 +545,42 @@ mod tests {
         );
         assert!(readme.contains("target/wasm32-unknown-unknown/wasm/ruanim_web.wasm"));
         assert!(!readme.contains("about 575 KB"));
+    }
+
+    #[test]
+    fn order_features_gate_every_area_and_the_quick_profile_checks_them() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let manifest = std::fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml lesbar");
+        let program =
+            std::fs::read_to_string(root.join("tools/pruefung.py")).expect("pruefung.py lesbar");
+        assert_eq!(
+            Order::feature_misses(&manifest, Order::FILES[5].1, &program),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn order_feature_guard_sees_every_missing_gate() {
+        let manifest = Order::FEATURE_LINES.join("\n");
+        let lib = "#[cfg(feature = \"drag\")]\npub mod drag;\n#[cfg(feature = \"form\")]\npub mod form;\n#[cfg(feature = \"scroll\")]\npub mod scroll;\n#[cfg(feature = \"tween\")]\npub mod tween;\n#[cfg(feature = \"remote\")]\n#[derive(Debug)]\npub struct Remote;\n";
+        assert_eq!(
+            Order::feature_misses(&manifest, lib, Order::FEATURE_COMBINATIONS),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            Order::feature_misses("", lib, Order::FEATURE_COMBINATIONS).len(),
+            Order::FEATURE_LINES.len()
+        );
+        assert_eq!(
+            Order::feature_misses(
+                &manifest,
+                &lib.replace("#[cfg(feature = \"form\")]\n", ""),
+                Order::FEATURE_COMBINATIONS
+            )
+            .len(),
+            1
+        );
+        assert_eq!(Order::feature_misses(&manifest, lib, "").len(), 1);
     }
 
     #[test]

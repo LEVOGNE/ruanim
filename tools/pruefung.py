@@ -210,11 +210,24 @@ class Check:
             return "neue Eingaben je Lauf"
         return ""
 
+    def steps(self):
+        return [list(self.command)]
+
     def blocker(self, root: Path):
         return ""
 
     def inspect(self, root: Path):
         return ""
+
+
+class FeatureCheck(Check):
+    COMBINATIONS = ("", "scroll", "tween", "drag", "form", "remote", "scroll,remote")
+
+    def steps(self):
+        return [
+            ["cargo", "check", "-p", "ruanim", "--no-default-features"] + (["--features", features] if features else [])
+            for features in self.COMBINATIONS
+        ]
 
 
 class FuzzCheck(Check):
@@ -271,6 +284,7 @@ class Catalog:
         self.format = Check("format", ["cargo", "fmt", "--check"])
         self.clippy = Check("clippy", ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"])
         self.tests = Check("tests", ["cargo", "test"])
+        self.features = FeatureCheck("features", ["cargo", "check", "-p", "ruanim", "--no-default-features"])
         self.miri = Check(
             "miri",
             ["cargo", "+nightly", "miri", "test", "--", "--skip", "order_","--skip", "anime_reference"],
@@ -314,7 +328,7 @@ class Catalog:
         )
 
     def profile(self, name):
-        quick = [self.format, self.clippy, self.tests]
+        quick = [self.format, self.clippy, self.tests, self.features]
         if name == "quick":
             return quick, False
         if name == "nightly":
@@ -359,7 +373,7 @@ class Runner:
             return Outcome(check.name, "übernommen", f"gleiche Eingaben {digest}, Erfolg {entry.get('success_iso')}")
         workdir = self.inputs.freeze(self.paths.stands / digest) if check.frozen else self.inputs.root
         environment = dict(os.environ, **check.environment)
-        command = list(check.command)
+        command = ["; ".join(" ".join(step) for step in check.steps())] if isinstance(check, FeatureCheck) else list(check.command)
         seeds = []
         if isinstance(check, FuzzCheck):
             seeds = check.seeds(self.status)
@@ -374,9 +388,14 @@ class Runner:
                     environment["RUANIM_FUZZ_SEED"] = str(seed)
                     sink.write(f"== Seed {seed}\n")
                     sink.flush()
-                done = subprocess.run(command, cwd=workdir, env=environment, stdout=sink, stderr=subprocess.STDOUT)
-                if done.returncode != 0:
-                    result = "rot"
+                for step in check.steps():
+                    sink.write(f"== {' '.join(step)}\n")
+                    sink.flush()
+                    done = subprocess.run(step, cwd=workdir, env=environment, stdout=sink, stderr=subprocess.STDOUT)
+                    if done.returncode != 0:
+                        result = "rot"
+                        break
+                if result != "ok":
                     break
             if result == "ok" and not problem:
                 problem = check.inspect(workdir)
