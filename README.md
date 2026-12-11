@@ -166,7 +166,7 @@ Each field has `name`, `type`, `required`, `example` and, when it may be left ou
 
 ## AI agents (MCP)
 
-The crate `ruanim-mcp` is a Model Context Protocol server over stdio (JSON-RPC 2.0, one message per line). It holds one world and offers five tools:
+The crate `ruanim-mcp` is a Model Context Protocol server over stdio (JSON-RPC 2.0, one message per line). It holds one world and offers six tools:
 
 | Tool | Does |
 | --- | --- |
@@ -175,6 +175,19 @@ The crate `ruanim-mcp` is a Model Context Protocol server over stdio (JSON-RPC 2
 | `frame` | advances `count` frames of 1000/60 ms and returns the state |
 | `read` | returns the state and drains the events |
 | `simulate` | runs frames until rest or until `ms` have passed, and returns sampled scroll and lane values |
+| `export` | writes a sealed clip (`clip`) as `css`, `waapi` or `table` (`format`, default `css`) from `samples` equal steps (1 to 4096, default 20); see below |
+
+### Export
+
+`ruanim::tween::Export::of(&clip, intervals)` samples every lane channel of a sealed clip at `intervals + 1` evenly spaced points of one iteration. The values come from the same path playback uses, so they equal, bit for bit, what a played clip writes at those times; the playback easing is part of them. `Export::write(ExportFormat)` then writes one of three formats:
+
+| Format | Output |
+| --- | --- |
+| `Css` | per strand an `@property`, an `@keyframes` and a class rule with the animation timing. The easing is a `linear()` list when one iteration runs forward and the ends differ; otherwise (flat, reversed or alternating) explicit keyframe stops with `linear` |
+| `Waapi` | JSON `{"clip", "tracks": [{"lane", "channel", "property", "keyframes", "options"}]}`; `options` fit `Element.animate`, and `"iterations": "Infinity"` means endless |
+| `Table` | tab separated, one header line, then the offset and one column per strand |
+
+Each lane channel is the custom property `--ruanim-<lane>-<channel>`. Speed scales duration and delay. Clips with a gap between repeats, open clips and non-finite values give `Invalid`; so do more than 4096 intervals, more than 1,048,576 sampled values or output above 4 MiB.
 
 ```sh
 cargo install ruanim-mcp
