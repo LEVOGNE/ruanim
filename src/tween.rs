@@ -2,8 +2,8 @@
 //! Builds on the foundation and is the only source of motion over time.
 
 use crate::base::{
-    Animate, Cue, Detents, Easing, Handle, Invalid, Lanes, Maths, Motion, Random, Reply, Shape,
-    Slots, Spill, Throttle, Ticks,
+    Animate, Cue, Detents, Easing, Handle, Invalid, Json, Lanes, Maths, Motion, Random, Reply,
+    Shape, Slots, Spill, Throttle, Ticks,
 };
 use std::ops::Range;
 
@@ -1399,6 +1399,22 @@ impl Timing {
         }
         let span = (self.total as f64 / self.speed).ceil();
         (span <= Ticks::LIMIT_NS as f64).then_some(span as i64)
+    }
+
+    fn repeat(&self) -> Repeat {
+        match self.count {
+            0 => Repeat::Endless,
+            count => Repeat::Times((count - 1) as u32),
+        }
+    }
+
+    fn sense(&self) -> Sense {
+        match (self.reversed, self.alternate) {
+            (false, false) => Sense::Normal,
+            (true, false) => Sense::Reverse,
+            (false, true) => Sense::Alternate,
+            (true, true) => Sense::AlternateReverse,
+        }
     }
 
     fn backwards(&self, round: u64) -> bool {
@@ -3186,17 +3202,13 @@ impl Bake {
         let strand = track.strand(lane, channel)?;
         let timing = track.windows.first()?.timing;
         let speed = clip.head.speed;
-        let real = |nanos: i64| {
-            let ms = Ticks::from_nanos(nanos).ms() / speed;
-            ms.is_finite().then_some(ms)
-        };
         if speed <= 0.0 {
             return None;
         }
         let (duration, delay, gap) = (
-            real(timing.iteration)?,
-            real(track.delay)?,
-            real(timing.gap)?,
+            Self::real(timing.iteration, speed)?,
+            Self::real(track.delay, speed)?,
+            Self::real(timing.gap, speed)?,
         );
         let mut knots = Self::skeleton(track, strand, &timing, limit)?;
         for at in 0..knots.len().saturating_sub(1) {
@@ -3229,20 +3241,17 @@ impl Bake {
             duration,
             delay,
             gap,
-            repeat: match timing.count {
-                0 => Repeat::Endless,
-                count => Repeat::Times((count - 1) as u32),
-            },
-            heading: match (timing.reversed, timing.alternate) {
-                (false, false) => Sense::Normal,
-                (true, false) => Sense::Reverse,
-                (false, true) => Sense::Alternate,
-                (true, true) => Sense::AlternateReverse,
-            },
+            repeat: timing.repeat(),
+            heading: timing.sense(),
             composition: strand.composition,
             origin: strand.origin,
             error,
         })
+    }
+
+    fn real(nanos: i64, speed: f64) -> Option<f64> {
+        let ms = Ticks::from_nanos(nanos).ms() / speed;
+        ms.is_finite().then_some(ms)
     }
 
     fn read(
@@ -3496,6 +3505,302 @@ impl Bake {
     /// Largest measured deviation of the samples from the clip, in value units.
     pub fn error(&self) -> f64 {
         self.error
+    }
+}
+
+/// Output format of an [`Export`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportFormat {
+    /// CSS `@property` and `@keyframes` rules with the easing as `linear()` where one iteration runs forward, else explicit keyframe stops.
+    Css,
+    /// Web Animations JSON: per strand a keyframe list and the options for `Element.animate`.
+    Waapi,
+    /// Tab separated table: the offset and one column of values per strand.
+    Table,
+}
+
+impl ExportFormat {
+    /// Reads `css`, `waapi` or `table`; [`Invalid`] for any other text.
+    pub fn parse(text: &str) -> Result<ExportFormat, Invalid> {
+        match text {
+            "css" => Ok(ExportFormat::Css),
+            "waapi" => Ok(ExportFormat::Waapi),
+            "table" => Ok(ExportFormat::Table),
+            _ => Err(Invalid("export format")),
+        }
+    }
+}
+
+/// A sealed clip sampled at evenly spaced points of one iteration, ready to be written as CSS, Web Animations JSON or a table.
+///
+/// Every value comes from the same path playback uses (window clock, run, segment, rules, playback easing), so it equals the value a played clip writes at that time.
+#[derive(Debug)]
+pub struct Export {
+    clip: Handle,
+    samples: usize,
+    strands: Vec<(Handle, u8)>,
+    values: Vec<Vec<f64>>,
+    duration: f64,
+    delay: f64,
+    repeat: Repeat,
+    heading: Sense,
+}
+
+impl Export {
+    /// Maximum number of intervals, which is one less than the number of sample points: 4096.
+    pub const LIMIT: usize = 4096;
+    /// Maximum number of sampled values over all strands: 1,048,576.
+    pub const CELLS: usize = 1_048_576;
+    /// Maximum length of written output in bytes: 4,194,304.
+    pub const BYTES: usize = 4_194_304;
+    const TOO_LARGE: Invalid = Invalid("export too large");
+
+    /// Samples every strand of `clip` at `intervals` (1 to `Export::LIMIT`) equal steps of one iteration, so at `intervals + 1` points. [`Invalid`] for open clips, a bad count, zero speed, a gap between repeats, non-finite values or more than `Export::CELLS` values.
+    pub fn of(clip: &Clip, intervals: usize) -> Result<Export, Invalid> {
+        if clip.open {
+            return Err(Invalid("export of an open clip"));
+        }
+        if !(1..=Self::LIMIT).contains(&intervals) {
+            return Err(Invalid("export samples"));
+        }
+        let track = &clip.track;
+        let timing = track.windows.first().ok_or(Invalid("export clip"))?.timing;
+        let speed = clip.head.speed;
+        if speed <= 0.0 || !speed.is_finite() {
+            return Err(Invalid("export speed"));
+        }
+        if timing.count != 1 && timing.gap != 0 {
+            return Err(Invalid("export gap between repeats"));
+        }
+        if track.strands.is_empty() {
+            return Err(Invalid("export without strands"));
+        }
+        let points = intervals + 1;
+        if track.strands.len().saturating_mul(points) > Self::CELLS {
+            return Err(Self::TOO_LARGE);
+        }
+        let real = |nanos: i64| Bake::real(nanos, speed).ok_or(Invalid("export time"));
+        let (duration, delay) = (real(timing.iteration)?, real(track.delay)?);
+        let mut values = Vec::with_capacity(track.strands.len());
+        for strand in &track.strands {
+            let mut column = Vec::with_capacity(points);
+            for point in 0..points {
+                let time =
+                    (i128::from(timing.iteration) * point as i128 / intervals as i128) as i64;
+                let value = track.value(strand, timing.warp(time));
+                if !value.is_finite() {
+                    return Err(Invalid("export value"));
+                }
+                column.push(value);
+            }
+            values.push(column);
+        }
+        Ok(Export {
+            clip: clip.id,
+            samples: intervals,
+            strands: track
+                .strands
+                .iter()
+                .map(|strand| (strand.lane, strand.channel))
+                .collect(),
+            values,
+            duration,
+            delay,
+            repeat: timing.repeat(),
+            heading: timing.sense(),
+        })
+    }
+
+    /// Number of equal steps; there is one more sample point.
+    pub fn intervals(&self) -> usize {
+        self.samples
+    }
+
+    /// Number of strands, each one lane channel.
+    pub fn strands(&self) -> usize {
+        self.strands.len()
+    }
+
+    /// Lane and channel of a strand.
+    pub fn target(&self, strand: usize) -> Option<(Handle, u8)> {
+        self.strands.get(strand).copied()
+    }
+
+    /// Sampled values of a strand, one per sample point.
+    pub fn values(&self, strand: usize) -> Option<&[f64]> {
+        self.values.get(strand).map(Vec::as_slice)
+    }
+
+    /// Writes the samples in `format`; [`Invalid`] if the text would pass `Export::BYTES`.
+    pub fn write(&self, format: ExportFormat) -> Result<String, Invalid> {
+        match format {
+            ExportFormat::Css => self.css(),
+            ExportFormat::Waapi => self.waapi(),
+            ExportFormat::Table => self.table(),
+        }
+    }
+
+    fn property(&self, strand: usize) -> String {
+        let (lane, channel) = self.strands[strand];
+        format!("--ruanim-{}-{channel}", lane.raw())
+    }
+
+    fn name(&self, strand: usize) -> String {
+        let (lane, channel) = self.strands[strand];
+        format!("ruanim-{}-{}-{channel}", self.clip.raw(), lane.raw())
+    }
+
+    fn percent(&self, point: usize) -> String {
+        format!("{}%", point as f64 * 100.0 / self.samples as f64)
+    }
+
+    fn iterations(&self) -> Option<u64> {
+        match self.repeat {
+            Repeat::Endless => None,
+            Repeat::Times(extra) => Some(u64::from(extra) + 1),
+        }
+    }
+
+    fn direction(&self) -> &'static str {
+        match self.heading {
+            Sense::Normal => "normal",
+            Sense::Reverse => "reverse",
+            Sense::Alternate => "alternate",
+            Sense::AlternateReverse => "alternate-reverse",
+        }
+    }
+
+    fn full(&self, text: &str) -> Result<(), Invalid> {
+        if text.len() > Self::BYTES {
+            Err(Self::TOO_LARGE)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn css(&self) -> Result<String, Invalid> {
+        let mut out = String::new();
+        let count = self
+            .iterations()
+            .map_or_else(|| "infinite".to_owned(), |count| count.to_string());
+        for strand in 0..self.strands.len() {
+            let column = &self.values[strand];
+            let (first, last) = (column[0], column[self.samples]);
+            let property = self.property(strand);
+            let name = self.name(strand);
+            let eased = self.heading == Sense::Normal && first != last;
+            out.push_str(&format!(
+                "@property {property} {{ syntax: \"<number>\"; inherits: false; initial-value: {first}; }}\n"
+            ));
+            out.push_str(&format!("@keyframes {name} {{\n"));
+            if eased {
+                out.push_str(&format!(
+                    "  from {{ {property}: {first}; }}\n  to {{ {property}: {last}; }}\n"
+                ));
+            } else {
+                for (point, value) in column.iter().enumerate() {
+                    out.push_str(&format!(
+                        "  {} {{ {property}: {value}; }}\n",
+                        self.percent(point)
+                    ));
+                }
+            }
+            out.push_str("}\n");
+            let easing = if eased {
+                let span = last - first;
+                let stops: Vec<String> = column
+                    .iter()
+                    .map(|value| ((value - first) / span + 0.0).to_string())
+                    .collect();
+                format!("linear({})", stops.join(", "))
+            } else {
+                "linear".to_owned()
+            };
+            out.push_str(&format!(
+                ".{name} {{ animation-name: {name}; animation-duration: {}ms; animation-delay: {}ms; animation-iteration-count: {count}; animation-direction: {}; animation-fill-mode: both; animation-timing-function: {easing}; }}\n",
+                self.duration,
+                self.delay,
+                self.direction(),
+            ));
+            self.full(&out)?;
+        }
+        Ok(out)
+    }
+
+    fn waapi(&self) -> Result<String, Invalid> {
+        let object = |fields: Vec<(&str, Json)>| {
+            Json::Object(
+                fields
+                    .into_iter()
+                    .map(|(key, value)| (key.to_owned(), value))
+                    .collect(),
+            )
+        };
+        let iterations = self.iterations().map_or_else(
+            || Json::Text("Infinity".into()),
+            |count| Json::Number(count as f64),
+        );
+        let mut tracks = Vec::with_capacity(self.strands.len());
+        let mut size = 0;
+        for strand in 0..self.strands.len() {
+            let property = self.property(strand);
+            let keyframes = self.values[strand]
+                .iter()
+                .enumerate()
+                .map(|(point, value)| {
+                    object(vec![
+                        ("offset", Json::Number(point as f64 / self.samples as f64)),
+                        (property.as_str(), Json::Number(*value)),
+                    ])
+                })
+                .collect();
+            let (lane, channel) = self.strands[strand];
+            let track = object(vec![
+                ("lane", Json::Text(lane.raw().to_string())),
+                ("channel", Json::Number(f64::from(channel))),
+                ("property", Json::Text(property.clone())),
+                ("keyframes", Json::List(keyframes)),
+                (
+                    "options",
+                    object(vec![
+                        ("duration", Json::Number(self.duration)),
+                        ("delay", Json::Number(self.delay)),
+                        ("iterations", iterations.clone()),
+                        ("direction", Json::Text(self.direction().into())),
+                        ("fill", Json::Text("both".into())),
+                        ("easing", Json::Text("linear".into())),
+                    ]),
+                ),
+            ]);
+            size += track.written().len();
+            if size > Self::BYTES {
+                return Err(Self::TOO_LARGE);
+            }
+            tracks.push(track);
+        }
+        Ok(object(vec![
+            ("clip", Json::Text(self.clip.raw().to_string())),
+            ("tracks", Json::List(tracks)),
+        ])
+        .written())
+    }
+
+    fn table(&self) -> Result<String, Invalid> {
+        let mut out = String::from("offset");
+        for (lane, channel) in &self.strands {
+            out.push_str(&format!("\t{}.{channel}", lane.raw()));
+        }
+        out.push('\n');
+        for point in 0..=self.samples {
+            out.push_str(&(point as f64 / self.samples as f64).to_string());
+            for column in &self.values {
+                out.push('\t');
+                out.push_str(&column[point].to_string());
+            }
+            out.push('\n');
+            self.full(&out)?;
+        }
+        Ok(out)
     }
 }
 
@@ -6318,5 +6623,263 @@ mod tests {
             seen.push(bench.value(lane));
         }
         assert_eq!(seen, [0.0, 10.0, 20.0, 20.0, 30.0, 40.0]);
+    }
+
+    struct Shots;
+
+    impl Shots {
+        const STEPS: usize = 20;
+
+        fn clip(bench: &mut Bench, playback: Playback) -> (Handle, Handle, Handle) {
+            let (lane, other) = (bench.lane(0.0), bench.lane(5.0));
+            let curve = Bezier::new(0.3, 0.1, 0.2, 1.4).expect("Bezier");
+            let keys = [
+                Key::between(10.0, 50.0)
+                    .lasting(200.0)
+                    .after(100.0)
+                    .eased(Easing::Bezier(curve)),
+                Key::between(70.0, 90.0)
+                    .lasting(300.0)
+                    .eased(Easing::Steps(4, Jump::End)),
+                Key::to(0.0)
+                    .lasting(300.0)
+                    .after(50.0)
+                    .eased(Easing::Linear),
+            ];
+            let clip = bench.clip(
+                &[
+                    TrackSpec::new(&[lane], &keys),
+                    TrackSpec::new(&[other], &[Key::to(1.0).lasting(900.0)]),
+                ],
+                Playback {
+                    duration: 1000.0,
+                    ..playback
+                },
+            );
+            (clip, lane, other)
+        }
+
+        fn export(bench: &Bench, clip: Handle, steps: usize) -> Result<Export, Invalid> {
+            Export::of(bench.clips.get(clip).expect("Clip"), steps)
+        }
+
+        fn replay(bench: &mut Bench, clip: Handle, lanes: &[Handle], at: usize) -> Vec<f64> {
+            let time = 1000.0 * at as f64 / Self::STEPS as f64;
+            bench.send(ClipCommand::Seek(clip, time));
+            lanes.iter().map(|lane| bench.value(*lane)).collect()
+        }
+
+        fn column(export: &Export, lane: Handle) -> usize {
+            (0..export.strands())
+                .find(|strand| export.target(*strand).map(|(found, _)| found) == Some(lane))
+                .expect("Spur")
+        }
+    }
+
+    #[test]
+    fn export_matches_a_real_playback_bit_for_bit() {
+        let shaped = Bezier::new(0.5, 0.0, 0.1, 1.0).expect("Bezier");
+        for easing in [None, Some(Easing::Bezier(shaped))] {
+            let mut bench = Bench::new();
+            let (clip, lane, other) = Shots::clip(
+                &mut bench,
+                Playback {
+                    easing,
+                    ..waiting()
+                },
+            );
+            assert_eq!(bench.head(clip).iteration(), 1000.0);
+            let export = Shots::export(&bench, clip, Shots::STEPS).expect("Ausfuhr");
+            assert_eq!((export.strands(), export.intervals()), (2, Shots::STEPS));
+            let lanes = [lane, other];
+            let columns = lanes.map(|lane| Shots::column(&export, lane));
+            let mut distinct = std::collections::HashSet::new();
+            for at in 0..=Shots::STEPS {
+                let played = Shots::replay(&mut bench, clip, &lanes, at);
+                for (value, column) in played.iter().zip(columns) {
+                    let sampled = export.values(column).expect("Werte")[at];
+                    assert_eq!(value.to_bits(), sampled.to_bits(), "{at} {column}");
+                    distinct.insert(sampled.to_bits());
+                }
+            }
+            assert!(distinct.len() > 10, "die Kurve bewegt sich");
+        }
+    }
+
+    #[test]
+    fn export_writes_the_same_values_in_every_format() {
+        let mut bench = Bench::new();
+        let (clip, lane, other) = Shots::clip(&mut bench, waiting());
+        let export = Shots::export(&bench, clip, Shots::STEPS).expect("Ausfuhr");
+        let table = export.write(ExportFormat::Table).expect("Tabelle");
+        let rows: Vec<&str> = table.lines().collect();
+        assert_eq!(rows.len(), Shots::STEPS + 2);
+        let header: Vec<&str> = rows[0].split('\t').collect();
+        assert_eq!(header[0], "offset");
+        let json = Json::parse(&export.write(ExportFormat::Waapi).expect("JSON")).expect("Json");
+        let tracks = json.get("tracks").and_then(Json::list).expect("Spuren");
+        assert_eq!(tracks.len(), 2);
+        for lane in [lane, other] {
+            let strand = Shots::column(&export, lane);
+            let values = export.values(strand).expect("Werte");
+            let name = format!("{}.0", lane.raw());
+            let column = header
+                .iter()
+                .position(|text| *text == name)
+                .expect("Spalte");
+            let property = format!("--ruanim-{}-0", lane.raw());
+            let track = tracks
+                .iter()
+                .find(|track| track.get("property").and_then(Json::text) == Some(&property))
+                .expect("Spur");
+            let frames = track.get("keyframes").and_then(Json::list).expect("Frames");
+            assert_eq!(frames.len(), Shots::STEPS + 1);
+            for (at, value) in values.iter().enumerate() {
+                let cell: f64 = rows[at + 1]
+                    .split('\t')
+                    .nth(column)
+                    .expect("Zelle")
+                    .parse()
+                    .expect("Zahl");
+                assert_eq!(cell.to_bits(), value.to_bits());
+                let frame = frames[at]
+                    .get(&property)
+                    .and_then(Json::number)
+                    .expect("Wert");
+                assert_eq!(frame.to_bits(), value.to_bits());
+                let offset = frames[at]
+                    .get("offset")
+                    .and_then(Json::number)
+                    .expect("Lage");
+                assert_eq!(offset, at as f64 / Shots::STEPS as f64);
+            }
+        }
+        let css = export.write(ExportFormat::Css).expect("CSS");
+        assert_eq!(css.matches("@keyframes ").count(), 2);
+        assert_eq!(css.matches("@property ").count(), 2);
+        assert_eq!(css.matches("linear(").count(), 2);
+        let line = css
+            .lines()
+            .find(|line| line.starts_with('.') && line.contains("linear("))
+            .expect("Regel");
+        let stops = line
+            .split("linear(")
+            .nth(1)
+            .expect("Stufen")
+            .trim_end_matches("); }");
+        assert_eq!(stops.split(", ").count(), Shots::STEPS + 1);
+        assert!(line.contains("animation-duration: 1000ms;"));
+        assert!(line.contains("animation-iteration-count: 1;"));
+        assert!(line.contains("animation-direction: normal;"));
+        assert!(stops.starts_with("0, "));
+        assert!(stops.ends_with(", 1"));
+    }
+
+    #[test]
+    fn export_writes_stops_and_timing_for_repeats_and_directions() {
+        let mut bench = Bench::new();
+        let alternating = Playback {
+            repeat: Repeat::Times(2),
+            alternate: true,
+            ..waiting()
+        };
+        let (clip, ..) = Shots::clip(&mut bench, alternating);
+        let export = Shots::export(&bench, clip, 4).expect("Ausfuhr");
+        let css = export.write(ExportFormat::Css).expect("CSS");
+        assert!(!css.contains("linear("));
+        assert!(css.contains("  50% { --ruanim-"));
+        assert!(css.contains("animation-iteration-count: 3;"));
+        assert!(css.contains("animation-direction: alternate;"));
+        assert!(css.contains("animation-timing-function: linear;"));
+        let endless = Playback {
+            repeat: Repeat::Endless,
+            reversed: true,
+            speed: 2.0,
+            ..waiting()
+        };
+        let (clip, ..) = Shots::clip(&mut bench, endless);
+        let export = Shots::export(&bench, clip, 4).expect("Ausfuhr");
+        let css = export.write(ExportFormat::Css).expect("CSS");
+        assert!(css.contains("animation-iteration-count: infinite;"));
+        assert!(css.contains("animation-direction: reverse;"));
+        assert!(css.contains("animation-duration: 500ms;"));
+        let json = Json::parse(&export.write(ExportFormat::Waapi).expect("JSON")).expect("Json");
+        let options = json
+            .get("tracks")
+            .and_then(Json::list)
+            .and_then(|tracks| tracks[0].get("options"))
+            .expect("Optionen");
+        assert_eq!(
+            options.get("iterations").and_then(Json::text),
+            Some("Infinity")
+        );
+        assert_eq!(options.get("duration").and_then(Json::number), Some(500.0));
+        assert_eq!(
+            options.get("direction").and_then(Json::text),
+            Some("reverse")
+        );
+    }
+
+    #[test]
+    fn export_refuses_bad_input_without_panicking() {
+        let mut bench = Bench::new();
+        let (clip, lane, _) = Shots::clip(&mut bench, waiting());
+        for steps in [0, Export::LIMIT + 1, usize::MAX] {
+            assert_eq!(
+                Shots::export(&bench, clip, steps).err(),
+                Some(Invalid("export samples")),
+                "{steps}"
+            );
+        }
+        assert!(Shots::export(&bench, clip, Export::LIMIT).is_ok());
+        assert!(Shots::export(&bench, clip, 1).is_ok());
+        let open = open(&mut bench, Playback::default());
+        assert_eq!(
+            Shots::export(&bench, open, 4).err(),
+            Some(Invalid("export of an open clip"))
+        );
+        let gapped = Playback {
+            repeat: Repeat::Times(1),
+            gap: 100.0,
+            ..waiting()
+        };
+        let (gapped, ..) = Shots::clip(&mut bench, gapped);
+        assert_eq!(
+            Shots::export(&bench, gapped, 4).err(),
+            Some(Invalid("export gap between repeats"))
+        );
+        assert_eq!(ExportFormat::parse("gif"), Err(Invalid("export format")));
+        assert_eq!(ExportFormat::parse("css"), Ok(ExportFormat::Css));
+        assert_eq!(ExportFormat::parse("waapi"), Ok(ExportFormat::Waapi));
+        assert_eq!(ExportFormat::parse("table"), Ok(ExportFormat::Table));
+        let export = Shots::export(&bench, clip, 4).expect("Ausfuhr");
+        assert_eq!(export.target(9), None);
+        assert!(export.values(9).is_none());
+        let found = export.target(Shots::column(&export, lane));
+        assert_eq!(found.map(|(found, _)| found), Some(lane));
+    }
+
+    #[test]
+    fn export_output_stays_bounded() {
+        let mut bench = Bench::new();
+        let lanes: Vec<Handle> = (0..120).map(|_| bench.lane(0.0)).collect();
+        let keys = [Key::to(1.0).lasting(100.0)];
+        let tracks: Vec<TrackSpec<'_>> = lanes
+            .iter()
+            .map(|lane| TrackSpec::new(std::slice::from_ref(lane), &keys))
+            .collect();
+        let clip = bench.clip(&tracks, waiting());
+        let export = Shots::export(&bench, clip, Export::LIMIT).expect("Ausfuhr");
+        for format in [ExportFormat::Css, ExportFormat::Waapi, ExportFormat::Table] {
+            assert_eq!(
+                export.write(format),
+                Err(Invalid("export too large")),
+                "{format:?}"
+            );
+        }
+        let small = Shots::export(&bench, clip, 8).expect("Ausfuhr");
+        for format in [ExportFormat::Css, ExportFormat::Waapi, ExportFormat::Table] {
+            assert!(small.write(format).expect("Text").len() < Export::BYTES);
+        }
     }
 }

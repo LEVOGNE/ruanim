@@ -1,6 +1,6 @@
 [package]
 name = "ruanim-web"
-version = "0.1.9"
+version = "0.1.10"
 edition = "2024"
 description = "WebAssembly exports for the RuAnim animation core, without bindgen or outside code."
 license = "MIT OR Apache-2.0"
@@ -23,4 +23,4 @@ drag = ["ruanim/drag"]
 form = ["ruanim/form"]
 
 [dependencies]
-ruanim = { path = "..", version = "0.1.9", default-features = false, features = ["remote"] }
+ruanim = { path = "..", version = "0.1.10", default-features = false, features = ["remote"] }

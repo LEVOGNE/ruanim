@@ -1,8 +1,9 @@
 #![forbid(unsafe_code)]
 
 use ruanim::base::{Gap, Invalid, Json};
-use ruanim::prelude::{Command, Remote, World};
+use ruanim::prelude::{Command, Handle, Remote, World};
 use ruanim::scroll::{Dimensions, Options};
+use ruanim::tween::{Export, ExportFormat};
 use std::io::{self, BufRead, Read, Write};
 use std::process::ExitCode;
 
@@ -27,6 +28,7 @@ impl Server {
     const FRAMES_MOST: f64 = 36_000.0;
     const SIMULATE_MS: f64 = 10_000.0;
     const SAMPLES_MOST: usize = 1_000;
+    const EXPORT_SAMPLES: u64 = 20;
     const PAGE: Dimensions = Dimensions::new(1280.0, 800.0, 1280.0, 10_000.0);
 
     fn new() -> Result<Server, Invalid> {
@@ -167,6 +169,7 @@ impl Server {
             ),
             "read" => Some((Remote::read(&mut self.world), false)),
             "simulate" => Some(self.simulate(arguments)),
+            "export" => Some(self.export(arguments)),
             _ => None,
         }
     }
@@ -232,6 +235,46 @@ impl Server {
         (report.written(), false)
     }
 
+    fn clip_handle(value: Option<&Json>) -> Option<Handle> {
+        match value? {
+            Json::Text(text) => text.parse::<u64>().ok().map(Handle::from_raw),
+            Json::Number(number)
+                if number.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(number) =>
+            {
+                Some(Handle::from_raw(*number as u64))
+            }
+            _ => None,
+        }
+    }
+
+    fn export(&self, arguments: &Json) -> (String, bool) {
+        let Some(handle) = Self::clip_handle(arguments.get("clip")) else {
+            return ("clip must be a handle, a decimal string".into(), true);
+        };
+        let format = match arguments.get("format") {
+            None | Some(Json::Null) => Some(ExportFormat::Css),
+            Some(value) => value.text().and_then(|text| ExportFormat::parse(text).ok()),
+        };
+        let intervals = Self::count(
+            arguments.get("samples"),
+            Self::EXPORT_SAMPLES as f64,
+            Export::LIMIT as f64,
+        );
+        let (Some(format), Some(intervals)) = (format, intervals) else {
+            return (
+                "format must be css, waapi or table, samples a whole number from 1 to 4096".into(),
+                true,
+            );
+        };
+        let Some(clip) = self.world.clip(handle) else {
+            return ("no clip with this handle".into(), true);
+        };
+        match Export::of(clip, intervals as usize).and_then(|export| export.write(format)) {
+            Ok(text) => (text, false),
+            Err(error) => (error.to_string(), true),
+        }
+    }
+
     fn count(value: Option<&Json>, default: f64, most: f64) -> Option<u64> {
         let count = match value {
             None | Some(Json::Null) => default,
@@ -287,6 +330,20 @@ impl Server {
                         "Longest host time to run, default 10000, at most 600000.",
                     ),
                     ("every", "integer", "Sample every n frames, default 1."),
+                ],
+                false,
+            ),
+            Self::tool(
+                "export",
+                "Export a sealed clip by sampling one iteration through the same path playback uses. format css: @property and @keyframes rules with the easing as linear(), plus a rule with the animation timing; waapi: JSON with keyframes and options per strand for Element.animate (iterations \"Infinity\" means endless); table: tab separated offset and value columns, one per lane channel. Each lane channel is the custom property --ruanim-<lane>-<channel>. Clips with a gap between repeats cannot be exported.",
+                vec![
+                    ("clip", "string", "The clip handle, a decimal string."),
+                    ("format", "string", "css (default), waapi or table."),
+                    (
+                        "samples",
+                        "integer",
+                        "Equal steps of one iteration, 1 to 4096, default 20; the output has one point more.",
+                    ),
                 ],
                 false,
             ),
@@ -425,6 +482,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ruanim::base::Lanes;
     use std::io::Cursor;
 
     struct Probe {
@@ -486,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn handshake_lists_the_five_tools() {
+    fn handshake_lists_the_six_tools() {
         let mut probe = Probe::new();
         let fresh = probe.ask("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2099-01-01\"}}");
         let result = fresh.get("result").expect("Ergebnis");
@@ -528,7 +586,10 @@ mod tests {
             .iter()
             .filter_map(|tool| tool.get("name").and_then(Json::text))
             .collect();
-        assert_eq!(names, ["send", "describe", "frame", "read", "simulate"]);
+        assert_eq!(
+            names,
+            ["send", "describe", "frame", "read", "simulate", "export"]
+        );
         for tool in tools {
             assert_eq!(
                 tool.get("inputSchema").and_then(|s| s.get("type")),
@@ -613,6 +674,76 @@ mod tests {
         assert_eq!(null.written(), Remote::describe(None));
         for arguments in ["{\"command\":\"world.fly\"}", "{\"command\":5}"] {
             assert!(probe.call("describe", arguments).1, "{arguments}");
+        }
+    }
+
+    #[test]
+    fn export_matches_a_played_clip_in_every_format() {
+        let mut probe = Probe::new();
+        let (lane, _) = probe.call("send", "{\"command\":\"lane.add\",\"start\":5}");
+        let lane = lane
+            .get("handle")
+            .and_then(Json::text)
+            .expect("Spur")
+            .to_owned();
+        let line = format!(
+            "{{\"command\":\"clip.create\",\"autoplay\":false,\"tracks\":[{{\"lanes\":[\"{lane}\"],\"to\":100,\"duration\":500,\"easing\":\"outQuad\"}}]}}"
+        );
+        let (clip, failed) = probe.call("send", &line);
+        assert!(!failed, "{clip:?}");
+        let clip = clip
+            .get("handle")
+            .and_then(Json::text)
+            .expect("Clip")
+            .to_owned();
+        let (table, failed) = probe.call(
+            "export",
+            &format!("{{\"clip\":\"{clip}\",\"format\":\"table\",\"samples\":10}}"),
+        );
+        assert!(!failed);
+        let table = table.text().expect("Tabelle").to_owned();
+        let rows: Vec<&str> = table.lines().collect();
+        assert_eq!(rows.len(), 12);
+        for (at, row) in rows[1..].iter().enumerate() {
+            let value: f64 = row
+                .split('\t')
+                .nth(1)
+                .expect("Zelle")
+                .parse()
+                .expect("Zahl");
+            let seek = format!(
+                "{{\"command\":\"clip.seek\",\"clip\":\"{clip}\",\"time\":{}}}",
+                50 * at
+            );
+            assert!(!probe.call("send", &seek).1);
+            let lane = Handle::from_raw(lane.parse().expect("Griff"));
+            let played = probe.server.world.values()[lane.index() as usize * Lanes::WIDTH];
+            assert_eq!(played.to_bits(), value.to_bits(), "{at}");
+        }
+        let (json, failed) = probe.call(
+            "export",
+            &format!("{{\"clip\":\"{clip}\",\"format\":\"waapi\"}}"),
+        );
+        assert!(!failed);
+        assert_eq!(
+            json.get("tracks").and_then(Json::list).map(<[Json]>::len),
+            Some(1)
+        );
+        let (css, failed) = probe.call("export", &format!("{{\"clip\":\"{clip}\"}}"));
+        assert!(!failed);
+        assert!(css.text().is_some_and(|text| text.contains("linear(")));
+        let bad = [
+            "{}".to_owned(),
+            "{\"clip\":\"x\"}".to_owned(),
+            "{\"clip\":\"1\"}".to_owned(),
+            format!("{{\"clip\":\"{clip}\",\"format\":\"gif\"}}"),
+            format!("{{\"clip\":\"{clip}\",\"format\":5}}"),
+            format!("{{\"clip\":\"{clip}\",\"samples\":0}}"),
+            format!("{{\"clip\":\"{clip}\",\"samples\":4097}}"),
+            format!("{{\"clip\":\"{clip}\",\"samples\":1.5}}"),
+        ];
+        for arguments in bad {
+            assert!(probe.call("export", &arguments).1, "{arguments}");
         }
     }
 
