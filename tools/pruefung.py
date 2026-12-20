@@ -3,6 +3,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -194,6 +195,17 @@ class Check:
     repeats: bool = False
     on_change: bool = True
     guarded: bool = False
+    limit: int = 3600
+
+    def execute(self, step, workdir, environment, sink):
+        process = subprocess.Popen(step, cwd=workdir, env=environment, stdout=sink, stderr=subprocess.STDOUT,
+                                   start_new_session=True)
+        try:
+            return process.wait(timeout=self.limit), ""
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+            return -1, f"Zeitlimit {self.limit // 60} min überschritten, Schritt abgebrochen"
 
     def due(self, entry, digest, tool_key, now):
         if entry is None:
@@ -317,6 +329,7 @@ class Catalog:
             heavy=True,
             on_change=False,
             guarded=True,
+            limit=3 * 3600,
         )
         self.miri_web = Check(
             "miri-web",
@@ -421,8 +434,12 @@ class Runner:
                 for step in check.steps():
                     sink.write(f"== {' '.join(step)}\n")
                     sink.flush()
-                    done = subprocess.run(step, cwd=workdir, env=environment, stdout=sink, stderr=subprocess.STDOUT)
-                    if done.returncode != 0:
+                    code, stopped = check.execute(step, workdir, environment, sink)
+                    if stopped:
+                        sink.write(f"\n== {stopped}\n")
+                        sink.flush()
+                        reason = stopped
+                    if code != 0:
                         result = "rot"
                         break
                 if result != "ok":
@@ -467,9 +484,13 @@ class Runner:
             where = f" → {outcome.log}" if outcome.verdict == "rot" else ""
             lines.append(f"- {outcome.name}: {outcome.verdict}{timing} ({outcome.reason}){where}")
             if outcome.verdict == "rot" and outcome.log:
-                failed = [line.strip() for line in Path(outcome.log).read_text(errors="replace").splitlines()
-                          if line.startswith("test ") and line.endswith("FAILED")]
+                written = Path(outcome.log).read_text(errors="replace").splitlines()
+                failed = [line.strip() for line in written if line.startswith("test ") and line.endswith("FAILED")]
                 lines.extend(f"    {line}" for line in failed[:12])
+                if "Zeitlimit" in outcome.reason:
+                    running = [line.strip() for line in written if line.startswith("test ")
+                               and not line.rstrip().endswith(("ok", "FAILED", "ignored"))]
+                    lines.extend(f"    hängt bei: {line}" for line in running[-1:])
         text = "\n".join(lines)
         print(text)
         return 1 if any(outcome.verdict == "rot" for outcome in self.outcomes) else 0
