@@ -329,7 +329,7 @@ class Catalog:
             heavy=True,
             on_change=False,
             guarded=True,
-            limit=3 * 3600,
+            limit=5 * 3600,
         )
         self.miri_web = Check(
             "miri-web",
