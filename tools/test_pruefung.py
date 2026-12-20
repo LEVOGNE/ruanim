@@ -1,6 +1,7 @@
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -89,7 +90,7 @@ class SizeCheckTests(unittest.TestCase):
     def test_a_missing_target_is_red_not_skipped(self):
         with mock.patch.object(pruefung.Tools, "ask", return_value="rustc 1.0"):
             runner = pruefung.Runner(self.root)
-        with self.sysroot_is(self.root / "bare"), mock.patch.object(pruefung.subprocess, "run") as run:
+        with self.sysroot_is(self.root / "bare"), mock.patch.object(pruefung.Check, "execute") as run:
             outcome = runner.one(self.check, True)
         run.assert_not_called()
         self.assertEqual(outcome.verdict, "rot")
@@ -100,8 +101,7 @@ class SizeCheckTests(unittest.TestCase):
         self.artifact(2000)
         with mock.patch.object(pruefung.Tools, "ask", return_value="rustc 1.0"):
             runner = pruefung.Runner(self.root)
-        built = mock.Mock(returncode=0)
-        with self.sysroot_is(self.sysroot), mock.patch.object(pruefung.subprocess, "run", return_value=built):
+        with self.sysroot_is(self.sysroot), mock.patch.object(pruefung.Check, "execute", return_value=(0, "")):
             outcome = runner.one(self.check, True)
         self.assertEqual(outcome.verdict, "rot")
         self.assertIn("über Grenze", outcome.reason)
@@ -110,8 +110,7 @@ class SizeCheckTests(unittest.TestCase):
         self.artifact(900)
         with mock.patch.object(pruefung.Tools, "ask", return_value="rustc 1.0"):
             runner = pruefung.Runner(self.root)
-        built = mock.Mock(returncode=0)
-        with self.sysroot_is(self.sysroot), mock.patch.object(pruefung.subprocess, "run", return_value=built):
+        with self.sysroot_is(self.sysroot), mock.patch.object(pruefung.Check, "execute", return_value=(0, "")):
             outcome = runner.one(self.check, True)
         self.assertEqual(outcome.verdict, "grün")
 
@@ -208,6 +207,57 @@ class LockTests(unittest.TestCase):
                 pass
         self.assertTrue(self.path.exists())
 
+
+
+class StallTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.root = Path(self.folder.name)
+        self.mark = self.root / "child.pid"
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def hanging(self, limit):
+        script = (f"import os,subprocess,sys,time;"
+                  f"c=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);"
+                  f"open({str(self.mark)!r},'w').write(str(c.pid));"
+                  f"print('test tween::tests::slow ... ',end='',flush=True);time.sleep(60)")
+        return pruefung.Check("haengt", [sys.executable, "-c", script], limit=limit)
+
+    def alive(self, pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def test_a_hanging_step_is_red_names_its_test_and_leaves_no_child(self):
+        with mock.patch.object(pruefung.Tools, "ask", return_value="rustc 1.0"):
+            runner = pruefung.Runner(self.root)
+        outcome = runner.one(self.hanging(2), True)
+        self.assertEqual(outcome.verdict, "rot")
+        self.assertIn("Zeitlimit", outcome.reason)
+        self.assertEqual(runner.status.entry("haengt")["result"], "rot")
+        runner.outcomes.append(outcome)
+        with mock.patch("builtins.print") as shown:
+            self.assertEqual(runner.report(), 1)
+        self.assertIn("hängt bei: test tween::tests::slow ...", shown.call_args[0][0])
+        child = int(self.mark.read_text())
+        for _ in range(50):
+            if not self.alive(child):
+                break
+            time.sleep(0.1)
+        self.assertFalse(self.alive(child))
+
+    def test_a_step_within_its_limit_is_green(self):
+        with mock.patch.object(pruefung.Tools, "ask", return_value="rustc 1.0"):
+            runner = pruefung.Runner(self.root)
+        check = pruefung.Check("kurz", [sys.executable, "-c", "print('ok')"], limit=30)
+        self.assertEqual(runner.one(check, True).verdict, "grün")
+
+    def test_miri_has_a_limit_below_the_werft_run(self):
+        self.assertLess(pruefung.Catalog().miri.limit, 6 * 3600)
 
 if __name__ == "__main__":
     unittest.main()

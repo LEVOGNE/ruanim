@@ -6860,6 +6860,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "zu langsam unter Miri, hing dort über Stunden")]
     fn export_output_stays_bounded() {
         let mut bench = Bench::new();
         let lanes: Vec<Handle> = (0..120).map(|_| bench.lane(0.0)).collect();
