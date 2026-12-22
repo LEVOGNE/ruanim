@@ -543,7 +543,8 @@ mod tests {
             !lines.contains(&"[profile.release]"),
             "release bleibt unverändert für Messtests und Fuzzing"
         );
-        let readme = std::fs::read_to_string(root.join("README.md")).expect("README lesbar");
+        let readme = std::fs::read_to_string(root.join("ruanim-web/README.md"))
+            .expect("README von ruanim-web lesbar");
         assert!(
             Order::wasm_builds_use_profile(&readme),
             "der WASM-Bauaufruf im README benutzt --profile wasm"
@@ -555,6 +556,65 @@ mod tests {
         );
         assert!(readme.contains("target/wasm32-unknown-unknown/wasm/ruanim_web.wasm"));
         assert!(!readme.contains("about 575 KB"));
+        let main = std::fs::read_to_string(root.join("README.md")).expect("README lesbar");
+        assert!(
+            main.lines()
+                .all(|line| !line.contains("cargo build") || line.contains("--profile wasm")),
+            "der WASM-Bauaufruf im Haupt-README benutzt --profile wasm"
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri sperrt den Dateizugriff")]
+    fn order_every_crate_has_its_own_readme() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut heads = Vec::new();
+        for folder in ["", "ruanim-mcp/", "ruanim-web/"] {
+            let manifest = std::fs::read_to_string(root.join(format!("{folder}Cargo.toml")))
+                .expect("Cargo.toml lesbar");
+            let lines: Vec<&str> = manifest.lines().map(str::trim).collect();
+            assert!(
+                lines.contains(&"readme = \"README.md\""),
+                "{folder}Cargo.toml zeigt auf ein fremdes README"
+            );
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.starts_with("include = [") && line.contains("\"README.md\"")),
+                "{folder}Cargo.toml packt sein README nicht ein"
+            );
+            let readme = std::fs::read_to_string(root.join(format!("{folder}README.md")))
+                .expect("README lesbar");
+            heads.push(readme.lines().next().unwrap_or_default().to_owned());
+        }
+        assert_eq!(heads, ["# RuAnim", "# ruanim-mcp", "# ruanim-web"]);
+        let mcp = std::fs::read_to_string(root.join("ruanim-mcp/README.md")).expect("lesbar");
+        let first = mcp
+            .lines()
+            .find(|line| !line.is_empty() && !line.starts_with('#'));
+        assert!(
+            first.is_some_and(|line| line.contains("Model Context Protocol (MCP)")),
+            "MCP steht oben im README von ruanim-mcp"
+        );
+        for tool in [
+            "send", "describe", "frame", "read", "simulate", "export", "reset",
+        ] {
+            assert!(
+                mcp.contains(&format!("| `{tool}` |"))
+                    && mcp
+                        .lines()
+                        .any(|line| line.starts_with(&format!("{tool:<10} {{"))),
+                "{tool} fehlt in Tabelle oder Beispiel"
+            );
+        }
+        let main = std::fs::read_to_string(root.join("README.md")).expect("lesbar");
+        for link in ["ruanim-mcp/README.md", "ruanim-web/README.md"] {
+            assert!(main.contains(link), "das Haupt-README verlinkt {link}");
+        }
+        assert!(
+            !main.contains("ruanim_values_len") && !main.contains("bytes ("),
+            "Exporttabelle und Größen stehen nur im README von ruanim-web"
+        );
     }
 
     #[test]

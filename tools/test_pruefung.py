@@ -17,6 +17,7 @@ class SizeCheckTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.root = Path(self.folder.name)
+        (self.root / "ruanim-web").mkdir()
         self.check = pruefung.Catalog().wasm_size
         self.sysroot = self.root / "sysroot"
         (self.sysroot / "lib" / "rustlib" / pruefung.SizeCheck.TARGET).mkdir(parents=True)
@@ -31,7 +32,7 @@ class SizeCheckTests(unittest.TestCase):
 
     def readme(self, size):
         text = f"Module size: 9,999 bytes (10.0 KB) with `--release`, {size:,} bytes (1.0 KB) with `--profile wasm`.\n"
-        (self.root / "README.md").write_text(text)
+        (self.root / pruefung.SizeCheck.README).write_text(text)
 
     def artifact(self, size):
         path = self.root / "target" / pruefung.SizeCheck.ARTIFACT
@@ -57,6 +58,17 @@ class SizeCheckTests(unittest.TestCase):
     def test_reads_the_wasm_size_not_the_release_size(self):
         self.assertEqual(self.check.recorded(self.root), 1000)
 
+    def test_reads_the_size_from_the_readme_of_ruanim_web_only(self):
+        self.assertEqual(pruefung.SizeCheck.README, Path("ruanim-web") / "README.md")
+        (self.root / "README.md").write_text("2,000 bytes (2.0 KB) with `--profile wasm`.\n")
+        self.assertEqual(self.check.recorded(self.root), 1000)
+        (self.root / pruefung.SizeCheck.README).unlink()
+        self.assertIsNone(self.check.recorded(self.root))
+
+    def test_the_main_readme_of_the_project_names_no_module_size(self):
+        text = (self.REPO / "README.md").read_text()
+        self.assertNotIn("bytes (", text)
+
     def test_a_module_within_five_percent_passes(self):
         self.artifact(1050)
         self.assertEqual(self.check.inspect(self.root), "")
@@ -69,7 +81,7 @@ class SizeCheckTests(unittest.TestCase):
         self.assertIn("WASM-Datei fehlt", self.check.inspect(self.root))
 
     def test_a_readme_without_size_fails(self):
-        (self.root / "README.md").write_text("no size here\n")
+        (self.root / pruefung.SizeCheck.README).write_text("no size here\n")
         self.artifact(10)
         self.assertIn("README nennt keine Größe", self.check.inspect(self.root))
         with self.sysroot_is(self.sysroot):
@@ -121,6 +133,7 @@ class ScrollSizeCheckTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.root = Path(self.folder.name)
+        (self.root / "ruanim-web").mkdir()
         self.catalog = pruefung.Catalog()
         self.check = self.catalog.wasm_size_scroll
         self.environment = mock.patch.dict(os.environ, {}, clear=False)
@@ -138,7 +151,7 @@ class ScrollSizeCheckTests(unittest.TestCase):
             f"{size:,} bytes (1.0 KB) with `--profile wasm --no-default-features --features scroll`.\n"
             f"The target size of the scroll build is at most {goal:,} bytes.\n"
         )
-        (self.root / "README.md").write_text(text)
+        (self.root / pruefung.SizeCheck.README).write_text(text)
 
     def artifact(self, size):
         path = self.root / "target" / pruefung.SizeCheck.ARTIFACT
@@ -174,8 +187,8 @@ class ScrollSizeCheckTests(unittest.TestCase):
         self.assertIn("über Zielgröße 1040", self.check.inspect(self.root))
 
     def test_a_readme_without_target_fails(self):
-        text = (self.root / "README.md").read_text().splitlines()[0] + "\n"
-        (self.root / "README.md").write_text(text)
+        text = (self.root / pruefung.SizeCheck.README).read_text().splitlines()[0] + "\n"
+        (self.root / pruefung.SizeCheck.README).write_text(text)
         self.artifact(10)
         self.assertIn("Zielgröße", self.check.inspect(self.root))
 
