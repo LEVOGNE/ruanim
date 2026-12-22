@@ -14,9 +14,14 @@ enum Line {
     End,
 }
 
-struct Server {
+struct Stage {
+    name: String,
     world: World,
     now: f64,
+}
+
+struct Server {
+    stages: Vec<Stage>,
 }
 
 impl Server {
@@ -25,6 +30,15 @@ impl Server {
     const INVALID_REQUEST: f64 = -32600.0;
     const METHOD_NOT_FOUND: f64 = -32601.0;
     const INVALID_PARAMS: f64 = -32602.0;
+    const INTERNAL_ERROR: f64 = -32603.0;
+    const MAIN: &'static str = "main";
+    const WORLDS_MOST: usize = 16;
+    const NAME_MOST: usize = 32;
+    const BAD_WORLD: &'static str =
+        "world must be a name of 1 to 32 letters, digits, '-', '_' or '.'";
+    const NO_WORLD: &'static str = "no world with this name, create it with the reset tool";
+    const FULL: &'static str = "at most 16 worlds, reset an existing one instead";
+    const WORLD_FIELD: &'static str = "The world to work on, a name of 1 to 32 letters, digits, '-', '_' or '.', default main. Create it first with the reset tool.";
     const FRAMES_MOST: f64 = 36_000.0;
     const SIMULATE_MS: f64 = 10_000.0;
     const SAMPLES_MOST: usize = 1_000;
@@ -33,9 +47,61 @@ impl Server {
 
     fn new() -> Result<Server, Invalid> {
         Ok(Server {
+            stages: vec![Self::fresh(Self::MAIN)?],
+        })
+    }
+
+    fn fresh(name: &str) -> Result<Stage, Invalid> {
+        Ok(Stage {
+            name: name.to_owned(),
             world: World::new(Options::default(), Self::PAGE, 0.0)?,
             now: 0.0,
         })
+    }
+
+    fn world_name(arguments: &Json) -> Result<&str, (f64, &'static str)> {
+        let name = match arguments.get("world") {
+            None | Some(Json::Null) => return Ok(Self::MAIN),
+            Some(value) => value
+                .text()
+                .ok_or((Self::INVALID_PARAMS, Self::BAD_WORLD))?,
+        };
+        let fits = (1..=Self::NAME_MOST).contains(&name.len())
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+        fits.then_some(name)
+            .ok_or((Self::INVALID_PARAMS, Self::BAD_WORLD))
+    }
+
+    fn stage(&mut self, name: &str) -> Result<&mut Stage, (f64, &'static str)> {
+        self.stages
+            .iter_mut()
+            .find(|stage| stage.name == name)
+            .ok_or((Self::INVALID_PARAMS, Self::NO_WORLD))
+    }
+
+    fn reset(&mut self, name: &str) -> Result<(String, bool), (f64, &'static str)> {
+        let fresh = Self::fresh(name).map_err(|_| (Self::INTERNAL_ERROR, "internal error"))?;
+        match self.stages.iter().position(|stage| stage.name == name) {
+            Some(at) => self.stages[at] = fresh,
+            None if self.stages.len() < Self::WORLDS_MOST => self.stages.push(fresh),
+            None => return Err((Self::INVALID_PARAMS, Self::FULL)),
+        }
+        let report = Self::value(vec![
+            ("ok", Json::Bool(true)),
+            ("world", Json::Text(name.into())),
+            (
+                "worlds",
+                Json::List(
+                    self.stages
+                        .iter()
+                        .map(|stage| Json::Text(stage.name.clone()))
+                        .collect(),
+                ),
+            ),
+        ]);
+        Ok((report.written(), false))
     }
 
     fn handle(&mut self, line: &str) -> Option<String> {
@@ -95,7 +161,7 @@ impl Server {
                     (
                         "instructions",
                         Json::Text(
-                            "Drive one RuAnim world: send commands, advance frames, read numbers and events, simulate until rest."
+                            "Drive RuAnim worlds: send commands, advance frames, read numbers and events, simulate until rest, export clips. Every tool works on the world named by its optional world field (default main); reset creates or replaces a world, at most 16."
                                 .into(),
                         ),
                     ),
@@ -112,9 +178,7 @@ impl Server {
                 if !matches!(arguments, Json::Object(_)) {
                     return Err((Self::INVALID_PARAMS, "invalid params"));
                 }
-                let (text, failed) = self
-                    .call(name, arguments)
-                    .ok_or((Self::INVALID_PARAMS, "unknown tool"))?;
+                let (text, failed) = self.call(name, arguments)?;
                 Ok(Self::value(vec![
                     (
                         "content",
@@ -130,48 +194,65 @@ impl Server {
         }
     }
 
-    fn call(&mut self, name: &str, arguments: &Json) -> Option<(String, bool)> {
-        match name {
-            "send" => {
-                let answer = Remote::run(&mut self.world, &arguments.written());
-                let ok = Self::succeeded(&answer);
-                if ok
-                    && arguments.get("command").and_then(Json::text) == Some("world.frame")
-                    && let Some(time) = arguments.get("time").and_then(Json::number)
-                {
-                    self.now = time;
-                }
-                Some((answer, !ok))
-            }
-            "describe" => Some(
-                match match arguments.get("command") {
-                    None | Some(Json::Null) => Some(None),
-                    Some(command) => command.text().map(Some),
-                } {
-                    Some(command) => {
-                        let answer = Remote::describe(command);
-                        let ok = Self::succeeded(&answer);
-                        (answer, !ok)
-                    }
-                    None => ("command must be a text".into(), true),
-                },
-            ),
-            "frame" => Some(
-                match Self::count(arguments.get("count"), 1.0, Self::FRAMES_MOST) {
-                    Some(count) => {
-                        for _ in 0..count {
-                            self.step();
-                        }
-                        (Remote::read(&mut self.world), false)
-                    }
-                    None => ("count must be a whole number from 1 to 36000".into(), true),
-                },
-            ),
-            "read" => Some((Remote::read(&mut self.world), false)),
-            "simulate" => Some(self.simulate(arguments)),
-            "export" => Some(self.export(arguments)),
-            _ => None,
+    fn call(
+        &mut self,
+        name: &str,
+        arguments: &Json,
+    ) -> Result<(String, bool), (f64, &'static str)> {
+        let world = Self::world_name(arguments)?;
+        if name == "reset" {
+            return self.reset(world);
         }
+        let stage = self.stage(world)?;
+        Ok(match name {
+            "send" => Self::send(stage, arguments),
+            "describe" => match match arguments.get("command") {
+                None | Some(Json::Null) => Some(None),
+                Some(command) => command.text().map(Some),
+            } {
+                Some(command) => {
+                    let answer = Remote::describe(command);
+                    let ok = Self::succeeded(&answer);
+                    (answer, !ok)
+                }
+                None => ("command must be a text".into(), true),
+            },
+            "frame" => match Self::count(arguments.get("count"), 1.0, Self::FRAMES_MOST) {
+                Some(count) => {
+                    for _ in 0..count {
+                        Self::step(stage);
+                    }
+                    (Remote::read(&mut stage.world), false)
+                }
+                None => ("count must be a whole number from 1 to 36000".into(), true),
+            },
+            "read" => (Remote::read(&mut stage.world), false),
+            "simulate" => Self::simulate(stage, arguments),
+            "export" => Self::export(stage, arguments),
+            _ => return Err((Self::INVALID_PARAMS, "unknown tool")),
+        })
+    }
+
+    fn send(stage: &mut Stage, arguments: &Json) -> (String, bool) {
+        let command = match arguments {
+            Json::Object(fields) => Json::Object(
+                fields
+                    .iter()
+                    .filter(|(key, _)| key != "world")
+                    .cloned()
+                    .collect(),
+            ),
+            other => other.clone(),
+        };
+        let answer = Remote::run(&mut stage.world, &command.written());
+        let ok = Self::succeeded(&answer);
+        if ok
+            && arguments.get("command").and_then(Json::text) == Some("world.frame")
+            && let Some(time) = arguments.get("time").and_then(Json::number)
+        {
+            stage.now = time;
+        }
+        (answer, !ok)
     }
 
     fn succeeded(answer: &str) -> bool {
@@ -181,12 +262,12 @@ impl Server {
             == Some(true)
     }
 
-    fn step(&mut self) {
-        self.now += Gap::FRAME_MS;
-        self.world.dispatch(Command::Frame(self.now));
+    fn step(stage: &mut Stage) {
+        stage.now += Gap::FRAME_MS;
+        stage.world.dispatch(Command::Frame(stage.now));
     }
 
-    fn simulate(&mut self, arguments: &Json) -> (String, bool) {
+    fn simulate(stage: &mut Stage, arguments: &Json) -> (String, bool) {
         let span = match arguments.get("ms") {
             None | Some(Json::Null) => Some(Self::SIMULATE_MS),
             Some(value) => value
@@ -201,20 +282,21 @@ impl Server {
                 true,
             );
         };
-        let start = self.now;
+        let start = stage.now;
         let mut frames = 0;
         let mut samples = Vec::new();
-        while self.world.needs_frame() && self.now - start < span {
-            self.step();
+        while stage.world.needs_frame() && stage.now - start < span {
+            Self::step(stage);
             frames += 1;
             if frames % every == 0 && samples.len() < Self::SAMPLES_MOST {
                 samples.push(Self::value(vec![
-                    ("time", Json::Number(self.now)),
-                    ("scroll", Json::Number(self.world.root().scroll())),
+                    ("time", Json::Number(stage.now)),
+                    ("scroll", Json::Number(stage.world.root().scroll())),
                     (
                         "values",
                         Json::List(
-                            self.world
+                            stage
+                                .world
                                 .values()
                                 .iter()
                                 .copied()
@@ -225,10 +307,10 @@ impl Server {
                 ]));
             }
         }
-        let state = Json::parse(&Remote::read(&mut self.world)).unwrap_or(Json::Null);
+        let state = Json::parse(&Remote::read(&mut stage.world)).unwrap_or(Json::Null);
         let report = Self::value(vec![
             ("frames", Json::Number(frames as f64)),
-            ("rested", Json::Bool(!self.world.needs_frame())),
+            ("rested", Json::Bool(!stage.world.needs_frame())),
             ("samples", Json::List(samples)),
             ("state", state),
         ]);
@@ -247,7 +329,7 @@ impl Server {
         }
     }
 
-    fn export(&self, arguments: &Json) -> (String, bool) {
+    fn export(stage: &Stage, arguments: &Json) -> (String, bool) {
         let Some(handle) = Self::clip_handle(arguments.get("clip")) else {
             return ("clip must be a handle, a decimal string".into(), true);
         };
@@ -266,7 +348,7 @@ impl Server {
                 true,
             );
         };
-        let Some(clip) = self.world.clip(handle) else {
+        let Some(clip) = stage.world.clip(handle) else {
             return ("no clip with this handle".into(), true);
         };
         match Export::of(clip, intervals as usize).and_then(|export| export.write(format)) {
@@ -289,7 +371,7 @@ impl Server {
             Self::tool(
                 "send",
                 &format!(
-                    "Send one RuAnim command. The arguments are the command object itself: \"command\" names it as area.verb, the other fields are its values, for example {{\"command\":\"scroll.to\",\"value\":1000}} or {{\"command\":\"lane.add\",\"start\":0}}. Handles are decimal strings. Advance time with the frame or simulate tool. The describe tool lists the fields, types and defaults of a command. Commands: {names}."
+                    "Send one RuAnim command. The arguments are the command object itself: \"command\" names it as area.verb, the other fields are its values, for example {{\"command\":\"scroll.to\",\"value\":1000}} or {{\"command\":\"lane.add\",\"start\":0}}. Handles are decimal strings. The optional world field picks the world and is not passed on. Advance time with the frame or simulate tool. The describe tool lists the fields, types and defaults of a command. Commands: {names}."
                 ),
                 vec![("command", "string", "The command name, area.verb.")],
                 true,
@@ -347,6 +429,12 @@ impl Server {
                 ],
                 false,
             ),
+            Self::tool(
+                "reset",
+                "Replace the world named by world (default main) with a fresh one: page 1280 by 800, scroll height 10000, clock at 0, no lanes, clips or events. A new name creates a world; at most 16 worlds exist at once. Answers the world and the names of all worlds.",
+                Vec::new(),
+                false,
+            ),
         ])
     }
 
@@ -363,6 +451,7 @@ impl Server {
                 Json::Object(
                     properties
                         .into_iter()
+                        .chain([("world", "string", Self::WORLD_FIELD)])
                         .map(|(key, kind, text)| {
                             (
                                 key.to_owned(),
@@ -496,6 +585,10 @@ mod tests {
             }
         }
 
+        fn main(&self) -> &Stage {
+            &self.server.stages[0]
+        }
+
         fn ask(&mut self, line: &str) -> Json {
             Json::parse(&self.server.handle(line).expect("Antwort")).expect("JSON")
         }
@@ -507,10 +600,14 @@ mod tests {
                 .and_then(Json::number)
         }
 
-        fn call(&mut self, name: &str, arguments: &str) -> (Json, bool) {
-            let answer = self.ask(&format!(
+        fn line(name: &str, arguments: &str) -> String {
+            format!(
                 "{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"{name}\",\"arguments\":{arguments}}}}}"
-            ));
+            )
+        }
+
+        fn call(&mut self, name: &str, arguments: &str) -> (Json, bool) {
+            let answer = self.ask(&Self::line(name, arguments));
             let result = answer.get("result").expect("Ergebnis");
             let text = result
                 .get("content")
@@ -544,7 +641,7 @@ mod tests {
     }
 
     #[test]
-    fn handshake_lists_the_six_tools() {
+    fn handshake_lists_the_seven_tools() {
         let mut probe = Probe::new();
         let fresh = probe.ask("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2099-01-01\"}}");
         let result = fresh.get("result").expect("Ergebnis");
@@ -588,9 +685,18 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["send", "describe", "frame", "read", "simulate", "export"]
+            [
+                "send", "describe", "frame", "read", "simulate", "export", "reset"
+            ]
         );
         for tool in tools {
+            assert_eq!(
+                tool.get("inputSchema")
+                    .and_then(|s| s.get("properties"))
+                    .and_then(|p| p.get("world"))
+                    .and_then(|w| w.get("type")),
+                Some(&Json::Text("string".into()))
+            );
             assert_eq!(
                 tool.get("inputSchema").and_then(|s| s.get("type")),
                 Some(&Json::Text("object".into()))
@@ -634,7 +740,7 @@ mod tests {
         assert!(!failed);
         let (later, _) = probe.call("frame", "{}");
         assert!(later.get("clock_ms").and_then(Json::number).expect("Uhr") > clock);
-        assert_eq!(probe.server.now, 60_000.0 + Gap::FRAME_MS);
+        assert_eq!(probe.main().now, 60_000.0 + Gap::FRAME_MS);
         for (tool, arguments) in [
             ("send", "{\"command\":\"world.fly\"}"),
             ("send", "{}"),
@@ -717,7 +823,7 @@ mod tests {
             );
             assert!(!probe.call("send", &seek).1);
             let lane = Handle::from_raw(lane.parse().expect("Griff"));
-            let played = probe.server.world.values()[lane.index() as usize * Lanes::WIDTH];
+            let played = probe.main().world.values()[lane.index() as usize * Lanes::WIDTH];
             assert_eq!(played.to_bits(), value.to_bits(), "{at}");
         }
         let (json, failed) = probe.call(
@@ -824,13 +930,17 @@ mod tests {
 
     #[test]
     fn fuzz_every_line_gets_a_json_rpc_answer() {
-        const LINES: [&str; 6] = [
+        const LINES: [&str; 10] = [
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"send\",\"arguments\":{\"command\":\"scroll.to\",\"value\":500}}}",
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"frame\",\"arguments\":{\"count\":2}}}",
             "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"simulate\",\"arguments\":{\"ms\":200}}}",
             "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"send\",\"arguments\":{\"command\":\"lane.add\",\"start\":[1,2]}}}",
             "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"initialize\",\"params\":{}}",
             "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/list\"}",
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"reset\",\"arguments\":{\"world\":\"b7\"}}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"send\",\"arguments\":{\"world\":\"b7\",\"command\":\"scroll.to\",\"value\":90}}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"frame\",\"arguments\":{\"world\":\"b7\",\"count\":3}}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"reset\",\"arguments\":{}}}",
         ];
         const BYTES: &[u8; 12] = b"{}[]\":,0-9 x";
         let seed = std::env::var("RUANIM_FUZZ_SEED")
@@ -862,14 +972,143 @@ mod tests {
                     "{line}"
                 );
             }
-            assert!(
-                probe
-                    .server
-                    .world
-                    .values()
-                    .iter()
-                    .all(|value| value.is_finite())
+            assert!(probe.server.stages.len() <= Server::WORLDS_MOST);
+            assert_eq!(probe.main().name, Server::MAIN);
+            for stage in &probe.server.stages {
+                let named = Json::Object(vec![("world".into(), Json::Text(stage.name.clone()))]);
+                assert_eq!(Server::world_name(&named), Ok(stage.name.as_str()));
+                assert!(stage.world.values().iter().all(|value| value.is_finite()));
+            }
+        }
+    }
+
+    #[test]
+    fn worlds_stay_apart_and_reset_makes_them_fresh() {
+        let mut probe = Probe::new();
+        let (reply, failed) = probe.call("reset", "{\"world\":\"b\"}");
+        assert!(!failed);
+        assert_eq!(reply.get("world"), Some(&Json::Text("b".into())));
+        assert_eq!(
+            reply.get("worlds"),
+            Some(&Json::List(vec![
+                Json::Text("main".into()),
+                Json::Text("b".into())
+            ]))
+        );
+        let (lane, failed) = probe.call(
+            "send",
+            "{\"world\":\"b\",\"command\":\"lane.add\",\"start\":5}",
+        );
+        assert!(!failed, "{lane:?}");
+        assert!(
+            !probe
+                .call(
+                    "send",
+                    "{\"world\":\"b\",\"command\":\"scroll.to\",\"value\":700}"
+                )
+                .1
+        );
+        assert!(!probe.call("simulate", "{\"world\":\"b\"}").1);
+        let b = &probe.server.stages[1];
+        assert_eq!(b.world.values().len(), Lanes::WIDTH);
+        assert_eq!(b.world.root().scroll(), 700.0);
+        assert!(b.now > 0.0);
+        assert!(probe.main().world.values().is_empty());
+        assert_eq!(probe.main().world.root().scroll(), 0.0);
+        assert_eq!(probe.main().now, 0.0);
+        let (state, failed) = probe.call("read", "{\"world\":\"b\"}");
+        assert!(!failed);
+        assert_eq!(
+            state.get("scroll").and_then(|s| s.get("value")),
+            Some(&Json::Number(700.0))
+        );
+        assert!(
+            !probe
+                .call("send", "{\"command\":\"scroll.to\",\"value\":300}")
+                .1
+        );
+        assert!(!probe.call("frame", "{\"count\":600}").1);
+        assert_eq!(probe.main().world.root().scroll(), 300.0);
+        let (reply, failed) = probe.call("reset", "{\"world\":\"b\"}");
+        assert!(!failed);
+        assert_eq!(
+            reply.get("worlds").and_then(Json::list).map(<[Json]>::len),
+            Some(2)
+        );
+        let b = &probe.server.stages[1];
+        assert!(b.world.values().is_empty());
+        assert_eq!((b.world.root().scroll(), b.now), (0.0, 0.0));
+        assert_eq!(probe.main().world.root().scroll(), 300.0);
+        assert!(!probe.call("reset", "{}").1);
+        assert_eq!(probe.main().world.root().scroll(), 0.0);
+        assert_eq!(probe.main().now, 0.0);
+        assert_eq!(probe.server.stages.len(), 2);
+    }
+
+    #[test]
+    fn world_errors_are_json_rpc_errors() {
+        let mut probe = Probe::new();
+        let long = "w".repeat(Server::NAME_MOST + 1);
+        for (tool, arguments) in [
+            ("read", "{\"world\":\"\"}".to_owned()),
+            ("read", "{\"world\":5}".to_owned()),
+            ("read", "{\"world\":\"a b\"}".to_owned()),
+            ("read", "{\"world\":\"\u{e4}\"}".to_owned()),
+            ("reset", format!("{{\"world\":\"{long}\"}}")),
+            ("read", "{\"world\":\"elsewhere\"}".to_owned()),
+            (
+                "send",
+                "{\"world\":\"elsewhere\",\"command\":\"world.pause\"}".to_owned(),
+            ),
+            ("describe", "{\"world\":\"elsewhere\"}".to_owned()),
+            ("export", "{\"world\":[],\"clip\":\"1\"}".to_owned()),
+            ("fly", "{}".to_owned()),
+        ] {
+            assert_eq!(
+                probe.code(&Probe::line(tool, &arguments)),
+                Some(Server::INVALID_PARAMS),
+                "{tool} {arguments}"
             );
         }
+        assert_eq!(probe.server.stages.len(), 1);
+        let longest = "w".repeat(Server::NAME_MOST);
+        assert!(
+            !probe
+                .call("reset", &format!("{{\"world\":\"{longest}\"}}"))
+                .1
+        );
+        for at in 2..Server::WORLDS_MOST {
+            assert!(
+                !probe
+                    .call("reset", &format!("{{\"world\":\"w-{at}._\"}}"))
+                    .1
+            );
+        }
+        assert_eq!(probe.server.stages.len(), Server::WORLDS_MOST);
+        assert_eq!(
+            probe.code(&Probe::line("reset", "{\"world\":\"one-more\"}")),
+            Some(Server::INVALID_PARAMS)
+        );
+        assert_eq!(probe.server.stages.len(), Server::WORLDS_MOST);
+        assert!(!probe.call("reset", "{\"world\":\"w-15._\"}").1);
+        assert!(!probe.call("read", "{\"world\":\"w-15._\"}").1);
+    }
+
+    #[test]
+    fn the_world_field_belongs_to_the_server_alone() {
+        for spec in Remote::FIELDS {
+            assert!(
+                spec.fields().all(|field| field.name != "world"),
+                "{} has its own world field",
+                spec.name
+            );
+        }
+        let mut probe = Probe::new();
+        let (reply, failed) = probe.call(
+            "send",
+            "{\"world\":\"main\",\"command\":\"lane.add\",\"start\":1}",
+        );
+        assert!(!failed, "{reply:?}");
+        assert_eq!(probe.main().world.values().len(), Lanes::WIDTH);
     }
 }

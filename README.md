@@ -4,6 +4,12 @@ Animation, smooth-scroll and gesture core in pure, safe Rust. No dependencies, n
 
 RuAnim does the maths of motion and leaves drawing to the host. The host sends commands and timestamps in, the core answers with numbers and events. The same core runs natively, as WebAssembly in the browser, and behind an MCP server for AI agents.
 
+| Crate | Is |
+| --- | --- |
+| [`ruanim`](https://crates.io/crates/ruanim) | the core, this README |
+| [`ruanim-mcp`](https://crates.io/crates/ruanim-mcp) | the MCP server for AI agents, see [its README](https://github.com/LEVOGNE/ruanim/blob/main/ruanim-mcp/README.md) |
+| [`ruanim-web`](https://crates.io/crates/ruanim-web) | the WebAssembly exports for the browser, see [its README](https://github.com/LEVOGNE/ruanim/blob/main/ruanim-web/README.md) |
+
 <p align="center"><img src="https://raw.githubusercontent.com/LEVOGNE/ruanim/main/assets/ruanim-demo.gif" alt="Six dots move along their tracks and back, one per easing curve (linear, outQuad, inOutCubic, outBack, outElastic, outBounce); every position is computed by the RuAnim core running as WebAssembly" width="800"></p>
 
 ## Features
@@ -164,20 +170,7 @@ A thrown drag takes its friction and its settling spring as numbers too, for exa
 
 Each field has `name`, `type`, `required`, `example` and, when it may be left out, `default` (`null` means: not set). The types are `number`, `integer` (a whole number from 0, as a JSON number or a decimal string), `flag`, `text`, `handle`, `list`, `object` and `any`. `any` accepts several JSON types, for example the `value` of `scroll.to` (a number, `"start"` or `"end"`); the command checks the rest. The inner shape of `list` and `object` fields (tracks, keys, bounds, springs) is not part of the table.
 
-## AI agents (MCP)
-
-The crate `ruanim-mcp` is a Model Context Protocol server over stdio (JSON-RPC 2.0, one message per line). It holds one world and offers six tools:
-
-| Tool | Does |
-| --- | --- |
-| `send` | runs one text command; the arguments are the command object |
-| `describe` | lists the fields, types and defaults of one command (`command`) or of all, from the same table `send` reads |
-| `frame` | advances `count` frames of 1000/60 ms and returns the state |
-| `read` | returns the state and drains the events |
-| `simulate` | runs frames until rest or until `ms` have passed, and returns sampled scroll and lane values |
-| `export` | writes a sealed clip (`clip`) as `css`, `waapi` or `table` (`format`, default `css`) from `samples` equal steps (1 to 4096, default 20); see below |
-
-### Export
+## Export
 
 `ruanim::tween::Export::of(&clip, intervals)` samples every lane channel of a sealed clip at `intervals + 1` evenly spaced points of one iteration. The values come from the same path playback uses, so they equal, bit for bit, what a played clip writes at those times; the playback easing is part of them. `Export::write(ExportFormat)` then writes one of three formats:
 
@@ -189,64 +182,15 @@ The crate `ruanim-mcp` is a Model Context Protocol server over stdio (JSON-RPC 2
 
 Each lane channel is the custom property `--ruanim-<lane>-<channel>`. Speed scales duration and delay. Clips with a gap between repeats, open clips and non-finite values give `Invalid`; so do more than 4096 intervals, more than 1,048,576 sampled values or output above 4 MiB.
 
-```sh
-cargo install ruanim-mcp
-```
+The MCP tool `export` offers the same as a tool call.
 
-```json
-{ "mcpServers": { "ruanim": { "command": "ruanim-mcp" } } }
-```
+## AI agents (MCP)
 
-From a checkout of this repository, `"command": "cargo", "args": ["run", "-q", "-p", "ruanim-mcp"]` works without installing.
-
-RuAnim is also listed in the [Glama MCP directory](https://glama.ai/mcp/servers/LEVOGNE/ruanim). There you can browse its tools, check its quality score and try it with the [MCP Inspector](https://glama.ai/mcp/inspector) before installing it.
+The crate [`ruanim-mcp`](https://crates.io/crates/ruanim-mcp) is a Model Context Protocol server over stdio. It holds up to 16 named worlds and offers the tools `send`, `describe`, `frame`, `read`, `simulate`, `export` and `reset`. Installation, tools and examples: [ruanim-mcp/README.md](https://github.com/LEVOGNE/ruanim/blob/main/ruanim-mcp/README.md).
 
 ## Browser (WebAssembly)
 
-The crate `ruanim-web` builds the core as a WebAssembly module with plain exports, without bindgen or generated glue. It is the only place with `unsafe`, limited to pointers and memory.
-
-```sh
-cargo build --profile wasm -p ruanim-web --target wasm32-unknown-unknown
-```
-
-The module lands in `target/wasm32-unknown-unknown/wasm/ruanim_web.wasm`. The `wasm` profile builds on `release` and adds `opt-level = "z"`, `lto = true`, `codegen-units = 1` and `panic = "abort"`; the shared `release` profile stays as it is.
-
-```js
-const { instance } = await WebAssembly.instantiateStreaming(fetch("ruanim_web.wasm"));
-const e = instance.exports;
-const world = e.ruanim_new(innerWidth, innerHeight, innerWidth, document.body.scrollHeight);
-const send = (command) => {
-  const bytes = new TextEncoder().encode(JSON.stringify(command));
-  const at = e.ruanim_buffer(bytes.length);
-  new Uint8Array(e.memory.buffer, at, bytes.length).set(bytes);
-  const length = e.ruanim_run(world, at, bytes.length);
-  e.ruanim_release(at, bytes.length);
-  return JSON.parse(new TextDecoder().decode(new Uint8Array(e.memory.buffer, e.ruanim_output(world), length)));
-};
-send({ command: "scroll.to", value: 1000 });
-const loop = (time) => {
-  const moving = e.ruanim_frame(world, time);
-  scrollTo(0, e.ruanim_scroll(world));
-  if (moving) requestAnimationFrame(loop);
-};
-requestAnimationFrame(loop);
-```
-
-| Export | Does |
-| --- | --- |
-| `ruanim_new(width, height, scroll_width, scroll_height)` | creates a world, null on non-finite sizes |
-| `ruanim_free(world)` | frees it |
-| `ruanim_buffer(len)`, `ruanim_release(at, len)` | memory for a command line |
-| `ruanim_run(world, at, len)` | runs a text command, returns the answer length |
-| `ruanim_read(world)` | stores the state as answer, returns its length |
-| `ruanim_output(world)` | start of the last answer |
-| `ruanim_frame(world, time)` | advances to `time` ms, returns 1 while frames are needed |
-| `ruanim_scroll(world)` | root scroll position |
-| `ruanim_values(world)`, `ruanim_values_len(world)` | lane values as `f64`, without copying |
-
-Module size, measured on 2026-12-10: 581,362 bytes (581.4 KB) with `--profile wasm`, 301,937 bytes (301.9 KB) with `--profile wasm --no-default-features --features scroll`.
-
-`ruanim-web` passes the features `scroll`, `tween`, `drag` and `form` on to the core; all four are on by default, and `remote` is always on. The smooth-scroll build is `cargo build --profile wasm -p ruanim-web --target wasm32-unknown-unknown --no-default-features --features scroll`. The target size of the scroll build is at most 310,000 bytes.
+The crate [`ruanim-web`](https://crates.io/crates/ruanim-web) builds the core as a WebAssembly module with plain exports, without bindgen or generated glue. It is the only place with `unsafe`, limited to pointers and memory. Build, exports, features and module sizes: [ruanim-web/README.md](https://github.com/LEVOGNE/ruanim/blob/main/ruanim-web/README.md).
 
 ## Performance
 

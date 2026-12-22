@@ -253,6 +253,7 @@ class FuzzCheck(Check):
 class SizeCheck(Check):
     TARGET = "wasm32-unknown-unknown"
     ARTIFACT = Path("wasm32-unknown-unknown") / "wasm" / "ruanim_web.wasm"
+    README = Path("ruanim-web") / "README.md"
     MARGIN = 0.05
     FULL = "`--profile wasm`"
     SCROLL = "`--profile wasm --no-default-features --features scroll`"
@@ -277,7 +278,7 @@ class SizeCheck(Check):
         return ""
 
     def read(self, root: Path, pattern):
-        readme = root / "README.md"
+        readme = root / self.README
         found = pattern.findall(readme.read_text(errors="replace")) if readme.is_file() else []
         return int(found[0].replace(",", "")) if len(found) == 1 else None
 
