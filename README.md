@@ -109,6 +109,17 @@ cargo run --example stagger   # five values with staggered starts
 cargo run --example text      # the same core driven by JSON lines
 ```
 
+### Native example: proof of "platform-free"
+
+`beispiel-ratatui/` is a separate crate outside the workspace (it has its own `[workspace]` and is not part of the published package). It draws a smooth-scrolling list and a staggered clip in the terminal with [ratatui](https://ratatui.rs). The core only returns numbers; ratatui draws them. The core stays free of dependencies, only the example uses a renderer.
+
+```sh
+cargo run --manifest-path beispiel-ratatui/Cargo.toml    # arrows, PageUp/PageDown, Home/End scroll, q quits
+cargo test --manifest-path beispiel-ratatui/Cargo.toml   # headless, renders several ticks into a TestBackend
+```
+
+The tests render many ticks into ratatui's `TestBackend` and check that the visible rows and bar lengths follow the state of the core on every tick.
+
 ## Text commands
 
 `Remote::run(&mut world, line)` takes one JSON object and answers with one JSON object. The `"command"` field carries the `area.verb` name; the other fields are its values. Handles travel as decimal strings, because 64-bit integers do not fit into JSON numbers.
