@@ -1,6 +1,6 @@
 [package]
 name = "ruanim"
-version = "0.1.11"
+version = "0.1.12"
 edition = "2024"
 description = "Dependency-free animation, smooth-scroll and gesture core in safe Rust: commands and timestamps in, numbers and events out."
 license = "MIT OR Apache-2.0"
@@ -14,6 +14,7 @@ include = ["src/**/*.rs", "examples/*.rs", "tests/referenz.txt", "README.md", "L
 
 [workspace]
 members = [".", "ruanim-mcp", "ruanim-web"]
+exclude = ["beispiel-ratatui"]
 
 [lib]
 path = "src/lib.rs"

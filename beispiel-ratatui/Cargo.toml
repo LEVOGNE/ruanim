@@ -1,0 +1,12 @@
+[package]
+name = "beispiel-ratatui"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Native example: a smooth-scrolling list and a staggered clip drawn in the terminal with ratatui, driven by the RuAnim core."
+
+[workspace]
+
+[dependencies]
+ruanim = { path = ".." }
+ratatui = "0.30"
