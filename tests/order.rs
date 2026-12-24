@@ -282,6 +282,80 @@ impl Order {
             .collect()
     }
 
+    const DEPENDENCY_TABLES: [&'static str; 4] = [
+        "dependencies",
+        "dev-dependencies",
+        "build-dependencies",
+        "workspace.dependencies",
+    ];
+    const LINKED: [(&'static str, &'static str); 1] = [("ruanim", "path = \"..\"")];
+
+    fn dependency_header(header: &str) -> Option<Option<&str>> {
+        let table = header.strip_prefix("target.").map_or(header, |rest| {
+            rest.split_once('.').map_or("", |(_, tail)| tail)
+        });
+        Order::DEPENDENCY_TABLES.iter().find_map(|name| {
+            if table == *name {
+                Some(None)
+            } else {
+                table
+                    .strip_prefix(*name)
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    .map(Some)
+            }
+        })
+    }
+
+    fn dependency_entries(manifest: &str) -> Vec<(String, String, String)> {
+        let mut entries: Vec<(String, String, String)> = Vec::new();
+        let mut section = String::new();
+        let mut table = false;
+        let mut open: Option<usize> = None;
+        for raw in manifest.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('[') {
+                section = line.trim_matches(['[', ']']).trim().to_owned();
+                table = false;
+                open = None;
+                match Order::dependency_header(&section) {
+                    Some(None) => table = true,
+                    Some(Some(name)) => {
+                        entries.push((section.clone(), name.to_owned(), String::new()));
+                        open = Some(entries.len() - 1);
+                    }
+                    None => {}
+                }
+            } else if let Some(index) = open {
+                entries[index].2.push_str(line);
+                entries[index].2.push('\n');
+            } else if let Some((key, value)) = line.split_once('=').filter(|_| table) {
+                let name = key
+                    .trim()
+                    .split('.')
+                    .next()
+                    .unwrap_or_default()
+                    .trim_matches('"');
+                entries.push((section.clone(), name.to_owned(), value.trim().to_owned()));
+            }
+        }
+        entries
+    }
+
+    fn dependency_misses(manifest: &str, allowed: &[(&str, &str)]) -> Vec<String> {
+        Order::dependency_entries(manifest)
+            .into_iter()
+            .filter(|(_, name, text)| {
+                !allowed
+                    .iter()
+                    .any(|&(crate_name, path)| crate_name == name.as_str() && text.contains(path))
+            })
+            .map(|(section, name, _)| format!("[{section}] {name}"))
+            .collect()
+    }
+
     const FEATURE_LINES: [&'static str; 6] = [
         "default = [\"scroll\", \"tween\", \"drag\", \"form\", \"remote\"]",
         "scroll = []",
@@ -683,6 +757,78 @@ mod tests {
         assert!(!Order::wasm_builds_use_profile(&format!(
             "{profiled}{released}"
         )));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri sperrt den Dateizugriff")]
+    fn order_dependencies_stay_empty() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let manifests: [(&str, &[(&str, &str)]); 3] = [
+            ("Cargo.toml", &[]),
+            ("ruanim-mcp/Cargo.toml", &Order::LINKED),
+            ("ruanim-web/Cargo.toml", &Order::LINKED),
+        ];
+        for (name, allowed) in manifests {
+            let manifest = std::fs::read_to_string(root.join(name)).expect("Manifest lesbar");
+            assert_eq!(
+                Order::dependency_misses(&manifest, allowed),
+                Vec::<String>::new(),
+                "fremde Abhängigkeit in {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn order_dependency_guard_sees_every_foreign_crate() {
+        assert_eq!(Order::dependency_misses("", &[]), Vec::<String>::new());
+        let tables = [
+            "[dependencies]\nserde = \"1\"\n",
+            "[dev-dependencies]\nserde = \"1\"\n",
+            "[build-dependencies]\nserde = \"1\"\n",
+            "[workspace.dependencies]\nserde = \"1\"\n",
+            "[target.'cfg(unix)'.dependencies]\nserde = \"1\"\n",
+            "[target.'cfg(unix)'.dev-dependencies]\nserde = \"1\"\n",
+            "[target.'cfg(unix)'.build-dependencies]\nserde = \"1\"\n",
+            "[dependencies.serde]\nversion = \"1\"\n",
+            "[dev-dependencies.serde]\nversion = \"1\"\n",
+            "[build-dependencies.serde]\nversion = \"1\"\n",
+            "[workspace.dependencies.serde]\nversion = \"1\"\n",
+            "[target.'cfg(unix)'.dependencies.serde]\nversion = \"1\"\n",
+        ];
+        for manifest in tables {
+            assert_eq!(
+                Order::dependency_misses(manifest, &[]).len(),
+                1,
+                "{manifest}"
+            );
+            assert_eq!(
+                Order::dependency_misses(manifest, &Order::LINKED).len(),
+                1,
+                "{manifest}"
+            );
+        }
+        let linked = "[dependencies]\nruanim = { path = \"..\", version = \"0.1.12\" }\n";
+        assert_eq!(
+            Order::dependency_misses(linked, &Order::LINKED),
+            Vec::<String>::new()
+        );
+        assert_eq!(Order::dependency_misses(linked, &[]).len(), 1);
+        let header = "[dependencies.ruanim]\npath = \"..\"\n";
+        assert_eq!(
+            Order::dependency_misses(header, &Order::LINKED),
+            Vec::<String>::new()
+        );
+        let plain = "[dependencies]\nruanim = \"0.1.12\"\n";
+        assert_eq!(Order::dependency_misses(plain, &Order::LINKED).len(), 1);
+        let outside = "[dependencies]\nruanim = { path = \"../other\" }\n";
+        assert_eq!(Order::dependency_misses(outside, &Order::LINKED).len(), 1);
+        let mixed = format!("{linked}serde = \"1\"\n");
+        assert_eq!(Order::dependency_misses(&mixed, &Order::LINKED).len(), 1);
+        let elsewhere = "[package.metadata.serde]\nversion = \"1\"\n[features]\nserde = []\n[dependencies]\n# serde = \"1\"\n";
+        assert_eq!(
+            Order::dependency_misses(elsewhere, &[]),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
