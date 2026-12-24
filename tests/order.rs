@@ -356,6 +356,36 @@ impl Order {
             .collect()
     }
 
+    const INCLUDE_KEY: &'static str = "include";
+    const INCLUDE_AREAS: [&'static str; 2] = ["js", "docs"];
+
+    fn include_misses(manifest: &str) -> Vec<String> {
+        let lines: Vec<&str> = manifest.lines().map(str::trim).collect();
+        let Some(start) = lines.iter().position(|line| {
+            line.split_once('=')
+                .is_some_and(|(key, _)| key.trim() == Order::INCLUDE_KEY)
+        }) else {
+            return vec!["include fehlt".to_owned()];
+        };
+        let mut value = String::new();
+        for line in &lines[start..] {
+            value.push_str(line);
+            if line.contains(']') {
+                break;
+            }
+        }
+        value
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .filter(|entry| {
+                let head = entry.split('/').next().unwrap_or(entry);
+                entry.starts_with('*') || Order::INCLUDE_AREAS.contains(&head)
+            })
+            .map(|entry| format!("include: {entry}"))
+            .collect()
+    }
+
     const FEATURE_LINES: [&'static str; 6] = [
         "default = [\"scroll\", \"tween\", \"drag\", \"form\", \"remote\"]",
         "scroll = []",
@@ -829,6 +859,42 @@ mod tests {
             Order::dependency_misses(elsewhere, &[]),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri sperrt den Dateizugriff")]
+    fn order_include_lists_leave_out_js_and_docs() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for name in [
+            "Cargo.toml",
+            "ruanim-mcp/Cargo.toml",
+            "ruanim-web/Cargo.toml",
+        ] {
+            let manifest = std::fs::read_to_string(root.join(name)).expect("Manifest lesbar");
+            assert_eq!(
+                Order::include_misses(&manifest),
+                Vec::<String>::new(),
+                "include-Liste in {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn order_include_guard_sees_js_and_docs() {
+        let green = "[package]\ninclude = [\"src/**/*.rs\", \"README.md\"]\n";
+        assert_eq!(Order::include_misses(green), Vec::<String>::new());
+        let multiline = "[package]\ninclude = [\n    \"src/**/*.rs\",\n    \"js/ruanim.js\",\n]\n";
+        let red = [
+            "[package]\ninclude = [\"js/ruanim.js\"]\n",
+            "[package]\ninclude = [\"docs/**\"]\n",
+            "[package]\ninclude = [\"docs/ruanim_web.wasm\"]\n",
+            "[package]\ninclude = [\"**/*\"]\n",
+            "[package]\nreadme = \"README.md\"\n",
+            multiline,
+        ];
+        for manifest in red {
+            assert_eq!(Order::include_misses(manifest).len(), 1, "{manifest}");
+        }
     }
 
     #[test]
